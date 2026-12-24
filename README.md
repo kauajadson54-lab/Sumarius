@@ -1,8 +1,13 @@
-# Sumarius — RPG de Ação de Magia (Godot 4 / OpenGL no Android)
+# Sumarius v2.0 — RPG de Ação de Magia (Godot 4 / OpenGL no Android)
 
-RPG de ação em terceira pessoa para celular, mundo aberto 3D, magia elemental,
-sistema de Honra (-100 a +100), grimório com 120 magias, 5 áreas de dominação,
-facções rivais, multiplayer ENet e painel admin do desenvolvedor.
+RPG de ação em terceira pessoa para celular, mundo aberto 3D expandido,
+magia elemental, sistema de Honra (-100 a +100), grimório com 120 magias,
+5 áreas de dominação, facções rivais, zonas seguras, NPCs, chefe dragão,
+trilha sonora completa, multiplayer ENet e painel admin do desenvolvedor.
+O APK passa de 100 MB de conteúdo real: texturas de alta resolução
+(2048px + normal maps em `assets/textures/`) e áudio sintetizado
+(músicas, ambientes e efeitos em `assets/audio/`), gerados pelos scripts
+`gerar_texturas.py` e `gerar_audio.py` que acompanham os assets.
 
 > **OpenGL (troca pedida pelo desenvolvedor):** a partir da v1.1 o jogo usa o
 > renderizador **GL Compatibility**, que no Android roda sobre **OpenGL ES 3.0**
@@ -10,6 +15,40 @@ facções rivais, multiplayer ENet e painel admin do desenvolvedor.
 > reforçado com texturas procedurais, iluminação, névoa e partículas. O documento
 > [`docs/ARQUITETURA_VULKAN.md`](docs/ARQUITETURA_VULKAN.md) fica como registro
 > histórico/projeto futuro de engine própria — não é o renderizador atual.
+
+## Expansão v2.0
+
+- **Zonas seguras** (cúpula verde + pilares de luz + indicador no HUD e no
+  minimapa): **Cidade Principal**, **Aldeia do Lago** e **Santuário dos
+  Viajantes**. Nenhum inimigo nasce, entra, persegue ou ataca dentro delas;
+  quem chega à borda para e desiste. Dentro, vida e mana regeneram rápido.
+- **Inimigos só nas terras selvagens**: acampamentos e zonas de caça na
+  Floresta Sombria, Deserto de Vulcan, Montanhas Nevadas, Pântano das
+  Brumas, Praia das Conchas e Ruínas Antigas. Novos tipos: **Lobo Sombrio**
+  (rápido, em matilha) e **Cultista Arqueiro** (flechas mágicas), além de
+  Magos Sombrios, Golens e Espectros refinados.
+- **CHEFE — Dragão Ancestral** nas Ruínas Antigas: barra de vida grande no
+  HUD, rugido ao despertar, leque de bolas de fogo, sopro de fogo em área,
+  asas articuladas e recompensa alta (950 XP / 420 cristais).
+- **Mundo muito maior** (640×640) com biomas novos: Floresta Sombria,
+  Deserto com pirâmide e oásis, Montanhas Nevadas com cachoeira, Pântano
+  das Brumas, Ruínas Antigas com rio de lava, Praia das Conchas com barcos,
+  estradas com placas, pontes, mercado, estátuas, cristais gigantes e
+  cogumelos luminosos.
+- **14 NPCs pacíficos** com nomes e falas (diretor, estudantes, mercadora,
+  guardas, curandeira, barda...) andando pelas zonas seguras; chegue perto
+  para ver o balão de fala e aperte **Usar** para conversar.
+- **Personagens refinados**: dedos, cílios, mechas de cabelo, roupas em
+  camadas, bolsas e frasco no cinto, forro da capa, varinha com cabo
+  entalhado e gema; aura mágica com shader fresnel que muda com a honra.
+- **Texturas 2048px + normal maps** (pedra, tijolo, mármore, madeira,
+  casca, telha, grama, caminho, areia, neve, rocha, folhagem, tecido,
+  couro, metal, lava e mais), água com shader de ondas/espuma, ciclo
+  dia/noite com lanternas acendendo e chuva ocasional com trovão.
+- **Áudio completo**: 3 músicas que mudam conforme o lugar (cidade segura /
+  exploração / combate), ambientes de dia e de noite, chuva e efeitos de
+  conjuração por elemento, impacto, cristal, passos, nível, conquista e
+  rugido do chefe. Volumes ajustáveis no Menu.
 
 ## O que já funciona no jogo
 

@@ -5,6 +5,7 @@ extends Node3D
 
 const Spells := preload("res://scripts/spells.gd")
 const World := preload("res://scripts/world.gd")
+const Expansao := preload("res://scripts/expansao.gd")
 
 # ============================================================
 # PAINEL ADMIN — TROQUE ESTA SENHA antes de publicar o jogo!
@@ -61,12 +62,41 @@ var qualidade := "Alto"
 var inimigos: Array = []
 var nuvens: Array = []
 var vegetacao: Node3D
-var agua_material: StandardMaterial3D
+var agua_material: ShaderMaterial
 var partes_jogador: Dictionary = {}
 var partes_remotos := {}
 var fase_anim := 0.0
 var conjurando_ate := 0.0
 var timer_minimapa := 0.0
+# --- Expansão v2.0: zonas seguras, NPCs, áudio, clima e chefe ---
+var zonas_seguras: Array = []
+var npcs: Array = []
+var em_zona_segura := ""
+var material_ceu: ProceduralSkyMaterial
+var ciclo_dia := 0.32 # 0..1 (0.25 = meio-dia)
+var clima_chuva := false
+var timer_clima := 75.0
+var chuva_particulas: CPUParticles3D
+var aura_visual: MeshInstance3D
+var aura_shader_mat: ShaderMaterial
+var rotulo_segura: Label
+var painel_chefe: PanelContainer
+var barra_chefe: ProgressBar
+var rotulo_chefe: Label
+var chefe: Dictionary = {}
+var chefe_rugiu := false
+var tocador_musica: AudioStreamPlayer
+var tocador_ambiente: AudioStreamPlayer
+var tocador_chuva: AudioStreamPlayer
+var pool_sfx: Array = []
+var indice_sfx := 0
+var musicas := {}
+var sons := {}
+var musica_atual := ""
+var volume_musica := 0.8
+var volume_efeitos := 0.9
+var timer_passo := 0.0
+var timer_fala_npc := 0.0
 
 # --- HUD ---
 var hud: CanvasLayer
@@ -107,21 +137,26 @@ class Minimapa:
 	var jogador_pos := Vector2.ZERO
 	var zonas_pos: Array = []
 	var inimigos_pos: Array = []
+	var seguras_pos: Array = []
 	func _draw() -> void:
 		var centro := size * 0.5
 		var raio := minf(size.x, size.y) * 0.48
 		draw_circle(centro, raio, Color(0.05, 0.1, 0.14, 0.72))
 		draw_arc(centro, raio, 0, TAU, 48, Color(0.95, 0.78, 0.38, 0.95), 2.5)
 		draw_arc(centro, raio * 0.62, 0, TAU, 40, Color(1, 1, 1, 0.14), 1.0)
+		for sg in seguras_pos:
+			var ps: Vector2 = centro + (sg["pos"] as Vector2) / 315.0 * raio
+			draw_circle(ps, float(sg["raio"]) / 315.0 * raio, Color(0.35, 0.95, 0.55, 0.3))
+			draw_arc(ps, float(sg["raio"]) / 315.0 * raio, 0, TAU, 36, Color(0.45, 1, 0.62, 0.9), 1.8)
 		for z in zonas_pos:
-			var p: Vector2 = centro + (z["pos"] as Vector2) / 175.0 * raio
+			var p: Vector2 = centro + (z["pos"] as Vector2) / 315.0 * raio
 			draw_circle(p, 7.0, z["cor"])
 			draw_arc(p, 7.0, 0, TAU, 20, Color(1, 1, 1, 0.7), 1.2)
 		for e in inimigos_pos:
-			var p2: Vector2 = centro + (e as Vector2) / 175.0 * raio
+			var p2: Vector2 = centro + (e as Vector2) / 315.0 * raio
 			if centro.distance_to(p2) < raio - 3.0:
 				draw_circle(p2, 3.2, Color(1, 0.3, 0.3, 0.95))
-		var pj: Vector2 = centro + jogador_pos / 175.0 * raio
+		var pj: Vector2 = centro + jogador_pos / 315.0 * raio
 		draw_circle(pj, 5.5, Color.WHITE)
 		draw_arc(pj, 8.5, 0, TAU, 24, Color(1, 0.88, 0.45), 2.0)
 
@@ -157,11 +192,13 @@ func _ready() -> void:
 	_montar_jogador()
 	_montar_zonas_e_guardioes()
 	_montar_inimigos()
+	_montar_npcs()
 	_montar_hud()
+	_montar_audio()
 	_carregar_save()
 	_aplicar_qualidade("Alto")
 	_atualizar_hud()
-	_anunciar("✦ Bem-vindo a Sumarius! Domine as áreas, derrote monstros e forje sua honra.")
+	_anunciar("✦ Sumarius v2.0! A cidade é zona segura — monstros vivem nas terras selvagens.")
 	multiplayer.peer_connected.connect(_ao_conectar_par)
 	multiplayer.peer_disconnected.connect(_ao_desconectar_par)
 
@@ -172,6 +209,7 @@ func _montar_ambiente() -> void:
 	env.background_mode = Environment.BG_SKY
 	var ceu := Sky.new()
 	var mat_ceu := ProceduralSkyMaterial.new()
+	material_ceu = mat_ceu
 	mat_ceu.sky_top_color = Color(0.1, 0.32, 0.72)
 	mat_ceu.sky_horizon_color = Color(0.78, 0.82, 0.88)
 	mat_ceu.sky_curve = 0.09
@@ -190,8 +228,8 @@ func _montar_ambiente() -> void:
 	env.fog_light_color = Color(0.72, 0.79, 0.88)
 	env.fog_light_energy = 0.9
 	env.fog_sun_scatter = 0.35
-	env.fog_depth_begin = 65.0
-	env.fog_depth_end = 285.0
+	env.fog_depth_begin = 80.0
+	env.fog_depth_end = 430.0
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.adjustment_enabled = true
 	env.adjustment_brightness = 1.03
@@ -210,13 +248,13 @@ func _montar_ambiente() -> void:
 	sol.shadow_opacity = 0.72
 	sol.shadow_blur = 1.4
 	sol.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sol.directional_shadow_max_distance = 190.0
+	sol.directional_shadow_max_distance = 240.0
 	add_child(sol)
 	# Nuvens volumétricas simples deslizando pelo céu
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 4242
-	for i in 18:
-		var pos := Vector3(rng.randf_range(-220, 220), rng.randf_range(52, 78), rng.randf_range(-220, 220))
+	for i in 26:
+		var pos := Vector3(rng.randf_range(-330, 330), rng.randf_range(58, 92), rng.randf_range(-330, 330))
 		nuvens.append(World.nuvem(self, pos, rng.randf_range(1.1, 2.3)))
 
 func _aplicar_qualidade(nivel_qualidade: String) -> void:
@@ -225,58 +263,58 @@ func _aplicar_qualidade(nivel_qualidade: String) -> void:
 	var env := ambiente.environment
 	match nivel_qualidade:
 		"Baixo":
-			vp.scaling_3d_scale = 0.62
+			vp.scaling_3d_scale = 0.55
 			vp.msaa_3d = Viewport.MSAA_DISABLED
 			sol.shadow_enabled = false
 			env.glow_enabled = false
-			env.fog_depth_begin = 45.0
-			env.fog_depth_end = 190.0
+			env.fog_depth_begin = 50.0
+			env.fog_depth_end = 230.0
 			if vegetacao:
 				vegetacao.visible = false
 		"Médio":
 			vp.scaling_3d_scale = 0.82
 			vp.msaa_3d = Viewport.MSAA_2X
 			sol.shadow_enabled = true
-			sol.directional_shadow_max_distance = 120.0
+			sol.directional_shadow_max_distance = 140.0
 			env.glow_enabled = false
-			env.fog_depth_begin = 60.0
-			env.fog_depth_end = 250.0
+			env.fog_depth_begin = 70.0
+			env.fog_depth_end = 330.0
 			if vegetacao:
 				vegetacao.visible = true
 		"Alto":
 			vp.scaling_3d_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_4X
 			sol.shadow_enabled = true
-			sol.directional_shadow_max_distance = 190.0
+			sol.directional_shadow_max_distance = 220.0
 			env.glow_enabled = true
-			env.fog_depth_begin = 65.0
-			env.fog_depth_end = 285.0
+			env.fog_depth_begin = 80.0
+			env.fog_depth_end = 430.0
 			if vegetacao:
 				vegetacao.visible = true
 		"Ultra":
 			vp.scaling_3d_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_8X
 			sol.shadow_enabled = true
-			sol.directional_shadow_max_distance = 260.0
+			sol.directional_shadow_max_distance = 330.0
 			env.glow_enabled = true
-			env.fog_depth_begin = 85.0
-			env.fog_depth_end = 340.0
+			env.fog_depth_begin = 105.0
+			env.fog_depth_end = 560.0
 			if vegetacao:
 				vegetacao.visible = true
 	_anunciar("Qualidade gráfica: " + nivel_qualidade + " (OpenGL)")
 
 func _montar_mundo() -> void:
 	# Chão com textura de grama, lago animado, caminhos de pedra e praça
-	World.caixa(self, Vector3(0, -0.5, 0), Vector3(340, 1, 340), Color.WHITE, true, 0, World.mat_grama())
-	World.cilindro(self, Vector3(-70, 0.04, 70), 28.5, 0.1, Color(0.82, 0.74, 0.55), false, 0, World._material_texturizado("areia", Color(0.68, 0.58, 0.4), Color(0.9, 0.82, 0.62), 0.18, 17, 4.0, 0.95))
-	agua_material = World.mat_agua()
+	World.caixa(self, Vector3(0, -0.5, 0), Vector3(640, 1, 640), Color.WHITE, true, 0, World.mat_grama())
+	World.cilindro(self, Vector3(-70, 0.04, 70), 28.5, 0.1, Color.WHITE, false, 0, World.mat_areia())
+	agua_material = World.mat_agua_shader()
 	World.cilindro(self, Vector3(-70, 0.12, 70), 26.0, 0.14, Color.WHITE, false, 0, agua_material)
 	for i in 9:
 		var ang := float(i) / 9.0 * TAU
 		var pedra := World.esfera(self, Vector3(-70, 0, 70) + Vector3(sin(ang) * 27.5, 0.25, cos(ang) * 27.5), randf_range(0.7, 1.3), Color(0.5, 0.5, 0.52), 0, World.mat_pedra(Color(0.5, 0.5, 0.52)))
 		pedra.scale = Vector3(1, 0.6, 1)
-	World.caixa(self, Vector3(0, 0.04, 0), Vector3(8, 0.08, 300), Color.WHITE, false, 0, World.mat_caminho())
-	World.caixa(self, Vector3(0, 0.04, 0), Vector3(300, 0.08, 8), Color.WHITE, false, 0, World.mat_caminho())
+	World.caixa(self, Vector3(0, 0.04, 0), Vector3(8, 0.08, 580), Color.WHITE, false, 0, World.mat_caminho())
+	World.caixa(self, Vector3(0, 0.04, 0), Vector3(580, 0.08, 8), Color.WHITE, false, 0, World.mat_caminho())
 	for diagonal in [45.0, -45.0, 135.0, -135.0]:
 		var caminho := World.caixa(self, Vector3(sin(deg_to_rad(diagonal)) * 68.0, 0.03, cos(deg_to_rad(diagonal)) * 68.0), Vector3(5.5, 0.07, 150), Color.WHITE, false, 0, World.mat_caminho())
 		caminho.rotation.y = deg_to_rad(diagonal)
@@ -292,23 +330,25 @@ func _montar_mundo() -> void:
 	# Montanhas nevadas ao redor (limite visual do mundo)
 	var rng_mont := RandomNumberGenerator.new()
 	rng_mont.seed = 777
-	for i in 26:
-		var ang := float(i) / 26.0 * TAU
-		var pos := Vector3(sin(ang) * 168.0, 0, cos(ang) * 168.0)
-		var altura := rng_mont.randf_range(28.0, 42.0)
-		World.cone(self, pos + Vector3(0, altura * 0.5, 0), rng_mont.randf_range(22.0, 30.0), altura, Color(0.4, 0.44, 0.52), 0, World.mat_pedra(Color(0.4, 0.44, 0.52)), 9)
-		World.cone(self, pos + Vector3(0, altura * 0.86, 0), 8.5, altura * 0.3, Color(0.94, 0.96, 1.0), 0, World._material_texturizado("neve", Color(0.82, 0.88, 0.98), Color(1, 1, 1), 0.1, 3, 2.0, 0.55), 9)
+	for i in 36:
+		var ang := float(i) / 36.0 * TAU
+		var pos := Vector3(sin(ang) * 308.0, 0, cos(ang) * 308.0)
+		var altura := rng_mont.randf_range(42.0, 66.0)
+		World.cone(self, pos + Vector3(0, altura * 0.5, 0), rng_mont.randf_range(30.0, 42.0), altura, Color.WHITE, 0, World.mat_rocha(Color(0.46, 0.49, 0.56)), 9)
+		World.cone(self, pos + Vector3(0, altura * 0.86, 0), 12.0, altura * 0.3, Color.WHITE, 0, World.mat_neve(), 9)
 	# Floresta espalhada (determinística para todos verem o mesmo mundo)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 12345
 	var arvores := 0
-	for i in 220:
-		if arvores >= 88:
+	for i in 520:
+		if arvores >= 170:
 			break
-		var x := rng.randf_range(-155.0, 155.0)
-		var z := rng.randf_range(-155.0, 155.0)
+		var x := rng.randf_range(-282.0, 282.0)
+		var z := rng.randf_range(-282.0, 282.0)
 		if absf(x) < 15.0 or absf(z) < 15.0:
 			continue
+		if Vector2(x, z - 16.0).length() < 62.0:
+			continue # cidade principal (zona segura) sem floresta dentro
 		if Vector2(x + 70.0, z - 70.0).length() < 32.0:
 			continue
 		World.arvore(self, Vector3(x, 0, z), rng.randf_range(0.85, 1.55))
@@ -316,10 +356,10 @@ func _montar_mundo() -> void:
 	vegetacao = World.vegetacao_espalhada(self)
 	# Lanternas ao longo dos caminhos principais (poucas com luz real)
 	var lanternas_com_luz := 0
-	for eixo in range(-120, 121, 30):
+	for eixo in range(-240, 241, 40):
 		if eixo == 0:
 			continue
-		World.lanterna(self, Vector3(5.2, 0, float(eixo)), lanternas_com_luz < 4)
+		World.lanterna(self, Vector3(5.2, 0, float(eixo)), lanternas_com_luz < 6)
 		World.lanterna(self, Vector3(float(eixo), 0, 5.2), false)
 		lanternas_com_luz += 1
 	# Poeira mágica / vaga-lumes ambientes
@@ -342,7 +382,10 @@ func _montar_mundo() -> void:
 	for i in 8:
 		var pos := Vector3(-27.0 + float(i % 4) * 17.0, 0, 28.0 + float(i / 4) * 18.0)
 		World.casa(self, pos, cores_casa[i % 4], cores_telhado[i % 4], 0.0 if i < 4 else PI)
-	World.rotulo(self, Vector3(0, 14, 36), "Vilarejo de Sumarius", Color.WHITE, 110)
+	World.rotulo(self, Vector3(0, 14, 36), "Cidade Principal de Sumarius", Color.WHITE, 110)
+	# EXPANSÃO v2.0: biomas novos, aldeias, estradas, pontes e props
+	Expansao.montar_biomas(self)
+	_montar_zonas_seguras()
 
 func _regiao_escola(centro: Vector3) -> void:
 	World.castelo(self, centro, Color(0.72, 0.68, 0.62), Color(0.2, 0.3, 0.62), 1.3)
@@ -422,22 +465,282 @@ func _gerar_guardioes(zona: Dictionary, quantidade: int) -> void:
 		zona["guardioes_vivos"] = int(zona["guardioes_vivos"]) + 1
 
 
+# ============================================================ ZONAS SEGURAS
+func _montar_zonas_seguras() -> void:
+	# Nenhum inimigo nasce, entra, persegue ou ataca nestas zonas.
+	zonas_seguras = [
+		{"nome": "Cidade Principal", "centro": Vector3(0, 0, 16), "raio": 56.0},
+		{"nome": "Aldeia do Lago", "centro": Vector3(-70, 0, 126), "raio": 30.0},
+		{"nome": "Santuário dos Viajantes", "centro": Vector3(152, 0, 168), "raio": 30.0},
+	]
+	for zona in zonas_seguras:
+		var centro: Vector3 = zona["centro"]
+		var raio := float(zona["raio"])
+		# Anel dourado-verde no chão + pilares de luz na borda + cúpula sutil
+		var anel := World.torus(self, centro + Vector3(0, 0.32, 0), raio - 0.7, raio + 0.7, Color(0.45, 1, 0.62), 1.5)
+		anel.scale = Vector3(1, 1, 0.22)
+		var cupula := World.esfera(self, centro + Vector3(0, 0, 0), raio, Color(0.45, 1, 0.62, 0.055), 0.5)
+		cupula.scale = Vector3(1, 0.42, 1)
+		var mat_cupula := StandardMaterial3D.new()
+		mat_cupula.albedo_color = Color(0.45, 1, 0.62, 0.055)
+		mat_cupula.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat_cupula.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat_cupula.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat_cupula.emission_enabled = true
+		mat_cupula.emission = Color(0.45, 1, 0.62)
+		mat_cupula.emission_energy_multiplier = 0.35
+		cupula.material_override = mat_cupula
+		for i in 10:
+			var ang := float(i) / 10.0 * TAU
+			var pos_pilar := centro + Vector3(sin(ang) * raio, 0, cos(ang) * raio)
+			World.cilindro(self, pos_pilar + Vector3(0, 3.4, 0), 0.32, 6.8, Color(0.82, 0.8, 0.74), true, 0, World.mat_marmore())
+			World.esfera(self, pos_pilar + Vector3(0, 7.3, 0), 0.62, Color(0.5, 1, 0.65), 2.4)
+			World.particulas(self, pos_pilar + Vector3(0, 7.3, 0), Color(0.5, 1, 0.65), 10, 0.5, 0.7, 1.8, 0.05)
+		World.rotulo(self, centro + Vector3(0, 15, 0), "🛡️ " + String(zona["nome"]) + "\nZona Segura", Color(0.62, 1, 0.72), 104)
+
+func _zona_segura_em(pos: Vector3, margem: float = 0.0) -> Dictionary:
+	for zona in zonas_seguras:
+		var centro: Vector3 = zona["centro"]
+		if Vector2(pos.x - centro.x, pos.z - centro.z).length() <= float(zona["raio"]) + margem:
+			return zona
+	return {}
+
+func _jogador_seguro() -> bool:
+	return not _zona_segura_em(jogador.global_position).is_empty()
+
+# ============================================================ NPCS PACÍFICOS
+func _montar_npcs() -> void:
+	var definicoes := [
+		# nome, papel, zona segura (índice), deslocamento, cor túnica, cor capa, cabelo, pele, fala
+		["Mestre Aldric", "Diretor da Escola", 0, Vector3(6, 0, -8), Color(0.24, 0.2, 0.55), Color(0.16, 0.13, 0.42), Color(0.85, 0.85, 0.85), Color(0.9, 0.68, 0.52), "A magia floresce onde há disciplina, jovem bruxo."],
+		["Lyra", "Estudante", 0, Vector3(-9, 0, 2), Color(0.55, 0.25, 0.6), Color(0.35, 0.16, 0.45), Color(0.55, 0.3, 0.12), Color(0.95, 0.74, 0.58), "Você viu o dragão das Ruínas? Dizem que ele guarda um tesouro!"],
+		["Théo", "Estudante", 0, Vector3(12, 0, 10), Color(0.2, 0.45, 0.35), Color(0.14, 0.3, 0.24), Color(0.16, 0.1, 0.06), Color(0.72, 0.5, 0.36), "Treinei nos alvos da Escola hoje. Minha mira melhorou muito!"],
+		["Dona Marta", "Mercadora", 0, Vector3(17, 0, 17), Color(0.72, 0.42, 0.2), Color(0.5, 0.28, 0.14), Color(0.4, 0.24, 0.12), Color(0.93, 0.7, 0.54), "Cristais fresquinhos! A loja fica no Menu, querido."],
+		["Capitão Rurik", "Guarda da Cidade", 0, Vector3(-14, 0, -16), Color(0.32, 0.36, 0.48), Color(0.55, 0.2, 0.2), Color(0.2, 0.14, 0.08), Color(0.88, 0.64, 0.48), "Dentro da cúpula verde você está seguro. Lá fora, cuidado."],
+		["Sábia Nymeria", "Bibliotecária", 0, Vector3(-20, 0, 24), Color(0.3, 0.5, 0.55), Color(0.18, 0.34, 0.4), Color(0.75, 0.72, 0.7), Color(0.94, 0.72, 0.56), "O Grimório guarda 120 magias. Sua honra abre as mais raras."],
+		["Pescador Bento", "Pescador", 1, Vector3(5, 0, -12), Color(0.3, 0.5, 0.62), Color(0.2, 0.36, 0.45), Color(0.25, 0.16, 0.09), Color(0.8, 0.56, 0.4), "O lago está calmo hoje. Os espectros ficam longe da aldeia."],
+		["Curandeira Sônia", "Curandeira", 1, Vector3(-8, 0, 4), Color(0.85, 0.82, 0.75), Color(0.45, 0.75, 0.5), Color(0.62, 0.4, 0.2), Color(0.96, 0.76, 0.6), "Descanse aqui: na zona segura sua vida volta rapidinho."],
+		["Ferreiro Otto", "Ferreiro", 1, Vector3(12, 0, 10), Color(0.45, 0.3, 0.2), Color(0.3, 0.2, 0.14), Color(0.12, 0.09, 0.07), Color(0.78, 0.54, 0.38), "A Forja de Vulcan fica a sudeste. Leve uma varinha boa!"],
+		["Viajante Kael", "Viajante", 2, Vector3(4, 0, 3), Color(0.42, 0.5, 0.3), Color(0.3, 0.38, 0.22), Color(0.3, 0.2, 0.1), Color(0.86, 0.62, 0.46), "Vim do Deserto. A pirâmide guarda segredos antigos..."],
+		["Barda Elowen", "Barda", 2, Vector3(-5, 0, -4), Color(0.68, 0.3, 0.45), Color(0.48, 0.2, 0.34), Color(0.85, 0.62, 0.3), Color(0.97, 0.78, 0.62), "♪ Nas ruínas do norte, o dragão ancestral dorme... ♪"],
+		["Guarda Iara", "Guarda do Santuário", 2, Vector3(9, 0, 12), Color(0.36, 0.42, 0.55), Color(0.6, 0.45, 0.2), Color(0.14, 0.1, 0.08), Color(0.7, 0.48, 0.34), "A fogueira do santuário nunca apaga. Pode descansar."],
+		["Alquimista Fenn", "Alquimista", 0, Vector3(24, 0, -20), Color(0.25, 0.55, 0.4), Color(0.16, 0.38, 0.28), Color(0.5, 0.48, 0.45), Color(0.92, 0.7, 0.54), "Cogumelos luminosos do pântano rendem poções incríveis!"],
+		["Criança Pip", "Morador", 0, Vector3(-6, 0, 30), Color(0.9, 0.65, 0.25), Color(0.7, 0.45, 0.18), Color(0.45, 0.28, 0.14), Color(0.95, 0.74, 0.58), "Quando eu crescer, vou domar o dragão das Ruínas!"],
+	]
+	for def in definicoes:
+		var zona: Dictionary = zonas_seguras[int(def[2])]
+		var centro: Vector3 = zona["centro"]
+		var pos: Vector3 = centro + (def[3] as Vector3)
+		var raiz := Node3D.new()
+		raiz.position = pos
+		add_child(raiz)
+		var partes := World.humano(raiz, def[4], def[5], def[6], def[7])
+		var escala_npc := 1.02 if String(def[0]) == "Criança Pip" else 1.3
+		(partes["raiz"] as Node3D).scale = Vector3.ONE * escala_npc
+		World.rotulo(raiz, Vector3(0, 3.15 * escala_npc / 1.3 + 0.35, 0), String(def[0]) + "\n" + String(def[1]), Color(0.92, 0.98, 0.9), 54)
+		var balao := World.rotulo(raiz, Vector3(0, 4.15 * escala_npc / 1.3 + 0.35, 0), "💬 " + String(def[8]), Color(1, 0.96, 0.82), 52)
+		balao.visible = false
+		npcs.append({
+			"nome": def[0], "papel": def[1], "fala": def[8], "node": raiz,
+			"partes": partes, "zona": zona, "casa": pos, "destino": pos,
+			"timer": randf_range(1.0, 4.0), "fase": randf() * TAU, "balao": balao,
+		})
+
+func _atualizar_npcs(delta: float) -> void:
+	for npc in npcs:
+		var raiz := npc["node"] as Node3D
+		var zona: Dictionary = npc["zona"]
+		var centro: Vector3 = zona["centro"]
+		npc["timer"] = float(npc["timer"]) - delta
+		if float(npc["timer"]) <= 0.0:
+			npc["timer"] = randf_range(3.0, 7.0)
+			var ang := randf() * TAU
+			var dist := randf_range(2.0, float(zona["raio"]) * 0.62)
+			npc["destino"] = centro + Vector3(sin(ang) * dist, 0, cos(ang) * dist)
+		var destino: Vector3 = npc["destino"]
+		var direcao := destino - raiz.global_position
+		direcao.y = 0
+		var andando := direcao.length() > 0.7
+		if andando:
+			raiz.position += direcao.normalized() * 2.1 * delta
+			raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(direcao.x, direcao.z), minf(1.0, delta * 6.0))
+			npc["fase"] = float(npc["fase"]) + delta * 7.0
+		# NPC nunca sai da zona segura
+		var afastamento := Vector2(raiz.global_position.x - centro.x, raiz.global_position.z - centro.z)
+		if afastamento.length() > float(zona["raio"]) * 0.8:
+			var limitado := afastamento.normalized() * float(zona["raio"]) * 0.8
+			raiz.global_position = Vector3(centro.x + limitado.x, raiz.global_position.y, centro.z + limitado.y)
+		_animar_humano(npc["partes"], float(npc["fase"]), 0.42 if andando else 0.0, false, delta)
+		var perto := raiz.global_position.distance_to(jogador.global_position) < 7.5
+		(npc["balao"] as Label3D).visible = perto
+		if perto and not andando:
+			var olhar := jogador.global_position - raiz.global_position
+			raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(olhar.x, olhar.z), minf(1.0, delta * 5.0))
+
+# ============================================================ ÁUDIO
+func _carregar_stream(caminho: String) -> AudioStream:
+	if ResourceLoader.exists(caminho):
+		return load(caminho)
+	return null
+
+func _montar_audio() -> void:
+	for nome_musica in ["cidade", "exploracao", "combate"]:
+		musicas[nome_musica] = _carregar_stream("res://assets/audio/musica_" + nome_musica + ".wav")
+	for nome_som in ["conjurar_fogo", "conjurar_gelo", "conjurar_raio", "conjurar_luz", "conjurar_sombra",
+			"cura", "escudo", "impacto", "explosao", "cristal", "passo", "pulo", "nivel_up",
+			"porta_zona", "trovao", "rugido_chefe", "fala_npc"]:
+		sons[nome_som] = _carregar_stream("res://assets/audio/" + nome_som + ".wav")
+	tocador_musica = AudioStreamPlayer.new()
+	add_child(tocador_musica)
+	tocador_ambiente = AudioStreamPlayer.new()
+	add_child(tocador_ambiente)
+	tocador_chuva = AudioStreamPlayer.new()
+	tocador_chuva.stream = _carregar_stream("res://assets/audio/chuva.wav")
+	tocador_chuva.volume_db = -60.0
+	add_child(tocador_chuva)
+	if tocador_chuva.stream:
+		tocador_chuva.play()
+	for i in 8:
+		var tocador := AudioStreamPlayer.new()
+		add_child(tocador)
+		pool_sfx.append(tocador)
+	_aplicar_volumes()
+	_atualizar_musica(true)
+
+func _aplicar_volumes() -> void:
+	if tocador_musica:
+		tocador_musica.volume_db = linear_to_db(maxf(volume_musica, 0.001)) - 4.0
+	if tocador_ambiente:
+		tocador_ambiente.volume_db = linear_to_db(maxf(volume_musica, 0.001)) - 10.0
+
+func _tocar_som(nome_som: String, volume_extra_db: float = 0.0) -> void:
+	var stream: AudioStream = sons.get(nome_som)
+	if stream == null or pool_sfx.is_empty():
+		return
+	var tocador := pool_sfx[indice_sfx] as AudioStreamPlayer
+	indice_sfx = (indice_sfx + 1) % pool_sfx.size()
+	tocador.stream = stream
+	tocador.volume_db = linear_to_db(maxf(volume_efeitos, 0.001)) + volume_extra_db
+	tocador.pitch_scale = randf_range(0.94, 1.06)
+	tocador.play()
+
+func _em_perigo() -> bool:
+	for e in inimigos:
+		if float(e["vida"]) > 0.0 and (e["node"] as Node3D).global_position.distance_to(jogador.global_position) < 30.0:
+			return true
+	return false
+
+func _atualizar_musica(forcar: bool = false) -> void:
+	if tocador_musica == null:
+		return
+	var desejada := "exploracao"
+	if _jogador_seguro():
+		desejada = "cidade"
+	elif _em_perigo():
+		desejada = "combate"
+	if desejada == musica_atual and not forcar:
+		return
+	musica_atual = desejada
+	var stream: AudioStream = musicas.get(desejada)
+	if stream:
+		tocador_musica.stream = stream
+		tocador_musica.play()
+	# Ambiente: pássaros de dia, grilos à noite
+	var noite := ciclo_dia > 0.62 or ciclo_dia < 0.04
+	var caminho_ambiente := "res://assets/audio/ambiente_noite.wav" if noite else "res://assets/audio/ambiente_vento_passaros.wav"
+	var stream_ambiente := _carregar_stream(caminho_ambiente)
+	if stream_ambiente and tocador_ambiente.stream != stream_ambiente:
+		tocador_ambiente.stream = stream_ambiente
+		tocador_ambiente.play()
+
+# ============================================================ DIA/NOITE E CLIMA
+func _atualizar_ciclo_e_clima(delta: float) -> void:
+	ciclo_dia = fmod(ciclo_dia + delta / 300.0, 1.0) # dia completo = 5 min
+	var angulo_sol := (ciclo_dia - 0.25) * TAU # 0.25 = meio-dia
+	var altura_sol := cos(angulo_sol) # 1 meio-dia, -1 meia-noite
+	sol.rotation_degrees = Vector3(-rad_to_deg(asin(clampf(altura_sol, -1.0, 1.0))) - 8.0, -38.0 + ciclo_dia * 60.0, 0)
+	var fator_dia := clampf((altura_sol + 0.25) / 1.1, 0.0, 1.0)
+	sol.light_energy = lerpf(0.16, 1.4, fator_dia)
+	sol.light_color = Color(0.55, 0.62, 0.95).lerp(Color(1, 0.94, 0.84), fator_dia)
+	if clima_chuva:
+		sol.light_energy *= 0.55
+	if material_ceu:
+		material_ceu.sky_top_color = Color(0.03, 0.05, 0.16).lerp(Color(0.1, 0.32, 0.72), fator_dia)
+		material_ceu.sky_horizon_color = Color(0.16, 0.14, 0.28).lerp(Color(0.78, 0.82, 0.88), fator_dia)
+		material_ceu.ground_horizon_color = Color(0.1, 0.1, 0.16).lerp(Color(0.62, 0.64, 0.58), fator_dia)
+		material_ceu.sun_angle_max = lerpf(4.0, 24.0, fator_dia)
+	var env := ambiente.environment
+	env.ambient_light_energy = lerpf(0.3, 0.62, fator_dia)
+	env.fog_light_color = Color(0.1, 0.12, 0.24).lerp(Color(0.72, 0.79, 0.88), fator_dia)
+	# Lanternas e fogueiras acendem à noite
+	var energia_lanterna := lerpf(2.1, 0.55, fator_dia)
+	for luz_lanterna in World.luzes_lanterna:
+		if is_instance_valid(luz_lanterna):
+			(luz_lanterna as OmniLight3D).light_energy = energia_lanterna
+	# Clima: chuva ocasional com partículas seguindo o jogador
+	timer_clima -= delta
+	if timer_clima <= 0.0:
+		timer_clima = randf_range(70.0, 140.0)
+		clima_chuva = not clima_chuva and randf() < 0.55
+		if clima_chuva:
+			_anunciar("🌧️ Uma chuva mágica começou a cair...")
+			if randf() < 0.6:
+				_tocar_som("trovao", -6.0)
+		else:
+			_anunciar("☀️ O céu limpou sobre Sumarius.")
+	if chuva_particulas == null:
+		chuva_particulas = CPUParticles3D.new()
+		chuva_particulas.amount = 420
+		chuva_particulas.lifetime = 0.85
+		chuva_particulas.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		chuva_particulas.emission_box_extents = Vector3(26, 2, 26)
+		chuva_particulas.direction = Vector3(0.12, -1, 0.05)
+		chuva_particulas.spread = 4.0
+		chuva_particulas.gravity = Vector3(0, -26, 0)
+		chuva_particulas.initial_velocity_min = 17.0
+		chuva_particulas.initial_velocity_max = 22.0
+		chuva_particulas.scale_amount_min = 0.5
+		chuva_particulas.scale_amount_max = 0.9
+		var gota := BoxMesh.new()
+		gota.size = Vector3(0.025, 0.55, 0.025)
+		gota.material = World.material(Color(0.65, 0.8, 1, 0.55), 0.4, 0.2)
+		chuva_particulas.mesh = gota
+		add_child(chuva_particulas)
+	chuva_particulas.emitting = clima_chuva and qualidade != "Baixo"
+	chuva_particulas.global_position = jogador.global_position + Vector3(0, 17, 0)
+	if tocador_chuva and tocador_chuva.stream:
+		var alvo_volume := -14.0 + linear_to_db(maxf(volume_efeitos, 0.001)) if clima_chuva else -60.0
+		tocador_chuva.volume_db = lerpf(tocador_chuva.volume_db, alvo_volume, minf(1.0, delta * 1.6))
+
 # ============================================================ INIMIGOS DO MUNDO
 func _montar_inimigos() -> void:
-	# 21 inimigos espalhados por estradas e arredores das regiões:
-	# magos sombrios (projétil), golens (corpo a corpo pesado) e espectros (rápidos).
+	# v2.0: TODOS os inimigos vivem fora das zonas seguras, em acampamentos
+	# e zonas de caça nomeadas nas terras selvagens. A cidade é segura.
 	var spawns := [
-		["mago", Vector3(18, 0, -38)], ["espectro", Vector3(-22, 0, -52)],
-		["golem", Vector3(34, 0, -70)], ["mago", Vector3(-48, 0, -30)],
-		["espectro", Vector3(52, 0, -44)], ["mago", Vector3(66, 0, -66)],
-		["golem", Vector3(-66, 0, -66)], ["espectro", Vector3(-38, 0, 52)],
-		["mago", Vector3(24, 0, 58)], ["golem", Vector3(58, 0, 40)],
-		["espectro", Vector3(72, 0, 66)], ["mago", Vector3(-58, 0, 34)],
-		["golem", Vector3(-34, 0, 118)], ["espectro", Vector3(16, 0, 96)],
-		["mago", Vector3(44, 0, 118)], ["espectro", Vector3(-96, 0, 42)],
-		["golem", Vector3(112, 0, -34)], ["mago", Vector3(-112, 0, -38)],
-		["espectro", Vector3(96, 0, 30)], ["mago", Vector3(-18, 0, 132)],
-		["golem", Vector3(8, 0, -132)],
+		# Floresta Sombria
+		["mago", Vector3(-208, 0, -38)], ["lobo", Vector3(-222, 0, -52)],
+		["lobo", Vector3(-205, 0, -60)], ["lobo", Vector3(-228, 0, -30)],
+		["espectro", Vector3(-215, 0, -26)],
+		# Estrada das Montanhas Nevadas
+		["lobo", Vector3(14, 0, -196)], ["espectro", Vector3(-16, 0, -212)],
+		["golem", Vector3(30, 0, -224)],
+		# Deserto de Vulcan
+		["golem", Vector3(205, 0, 36)], ["mago", Vector3(240, 0, 74)],
+		["espectro", Vector3(208, 0, 84)], ["cultista", Vector3(234, 0, 28)],
+		# Pântano das Brumas
+		["espectro", Vector3(-200, 0, 196)], ["espectro", Vector3(-220, 0, 220)],
+		["mago", Vector3(-196, 0, 224)], ["lobo", Vector3(-224, 0, 192)],
+		# Praia das Conchas (arredores selvagens)
+		["espectro", Vector3(-230, 0, 92)], ["cultista", Vector3(-260, 0, 130)],
+		# Ruínas Antigas: cultistas + CHEFE
+		["cultista", Vector3(202, 0, -186)], ["cultista", Vector3(234, 0, -186)],
+		["cultista", Vector3(218, 0, -224)], ["mago", Vector3(196, 0, -214)],
+		["chefe", Vector3(218, 0, -202)],
+		# Campos e estradas selvagens
+		["golem", Vector3(122, 0, -62)], ["lobo", Vector3(88, 0, 138)],
+		["mago", Vector3(-122, 0, -122)], ["espectro", Vector3(152, 0, 88)],
+		["cultista", Vector3(-152, 0, 58)], ["lobo", Vector3(-92, 0, -162)],
+		["golem", Vector3(172, 0, -112)], ["mago", Vector3(62, 0, -172)],
 	]
 	for spawn in spawns:
 		_criar_inimigo(String(spawn[0]), spawn[1])
@@ -448,6 +751,12 @@ func _stats_inimigo(tipo: String) -> Dictionary:
 			return {"nome": "Mago Sombrio", "vida": 75.0, "dano": 13.0, "vel": 4.4, "alcance": 21.0, "aggro": 27.0, "xp": 38, "cristais": 9, "recarga": 2.3, "raio_acerto": 1.6, "altura": 3.9}
 		"golem":
 			return {"nome": "Golem de Pedra", "vida": 195.0, "dano": 19.0, "vel": 2.7, "alcance": 3.6, "aggro": 24.0, "xp": 58, "cristais": 14, "recarga": 1.7, "raio_acerto": 2.3, "altura": 4.1}
+		"lobo":
+			return {"nome": "Lobo Sombrio", "vida": 72.0, "dano": 12.0, "vel": 8.4, "alcance": 2.7, "aggro": 31.0, "xp": 42, "cristais": 10, "recarga": 1.1, "raio_acerto": 1.8, "altura": 2.7}
+		"cultista":
+			return {"nome": "Cultista Arqueiro", "vida": 88.0, "dano": 15.0, "vel": 4.9, "alcance": 25.0, "aggro": 33.0, "xp": 52, "cristais": 13, "recarga": 2.6, "raio_acerto": 1.7, "altura": 4.4}
+		"chefe":
+			return {"nome": "☠ Dragão Ancestral", "vida": 2600.0, "dano": 34.0, "vel": 5.4, "alcance": 37.0, "aggro": 58.0, "xp": 950, "cristais": 420, "recarga": 2.9, "raio_acerto": 4.4, "altura": 10.2}
 		_:
 			return {"nome": "Espectro", "vida": 58.0, "dano": 11.0, "vel": 6.6, "alcance": 2.9, "aggro": 29.0, "xp": 32, "cristais": 7, "recarga": 1.25, "raio_acerto": 1.5, "altura": 3.8}
 
@@ -460,6 +769,12 @@ func _criar_inimigo(tipo: String, pos: Vector3) -> void:
 			partes = World.mago_sombrio(self)
 		"golem":
 			partes = World.golem(self)
+		"lobo":
+			partes = World.lobo_sombrio(self)
+		"cultista":
+			partes = World.cultista(self)
+		"chefe":
+			partes = World.chefe_dragao(self)
 		_:
 			partes = World.espectro(self)
 	var raiz := partes["raiz"] as Node3D
@@ -472,7 +787,7 @@ func _criar_inimigo(tipo: String, pos: Vector3) -> void:
 	raiz.add_child(barra)
 	var fundo := MeshInstance3D.new()
 	var quad_fundo := QuadMesh.new()
-	quad_fundo.size = Vector2(1.7, 0.2)
+	quad_fundo.size = Vector2(4.6, 0.42) if tipo == "chefe" else Vector2(1.7, 0.2)
 	var mat_fundo := StandardMaterial3D.new()
 	mat_fundo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_fundo.albedo_color = Color(0.08, 0.05, 0.08, 0.85)
@@ -482,7 +797,7 @@ func _criar_inimigo(tipo: String, pos: Vector3) -> void:
 	barra.add_child(fundo)
 	var frente := MeshInstance3D.new()
 	var quad_frente := QuadMesh.new()
-	quad_frente.size = Vector2(1.62, 0.13)
+	quad_frente.size = Vector2(4.45, 0.3) if tipo == "chefe" else Vector2(1.62, 0.13)
 	var mat_frente := StandardMaterial3D.new()
 	mat_frente.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat_frente.albedo_color = Color(0.9, 0.28, 0.3)
@@ -490,35 +805,48 @@ func _criar_inimigo(tipo: String, pos: Vector3) -> void:
 	frente.mesh = quad_frente
 	frente.position = Vector3(0, 0, 0.02)
 	barra.add_child(frente)
-	inimigos.append({
+	var entrada := {
 		"tipo": tipo, "node": raiz, "partes": partes, "stats": stats,
 		"vida": float(stats["vida"]) * escala_vida, "vida_max": float(stats["vida"]) * escala_vida,
 		"spawn": pos, "destino_patrulha": pos, "timer_patrulha": randf() * 3.0,
 		"recarga_ataque": 0.0, "distraido_ate": 0.0, "respawn_em": 0.0,
 		"barra": barra, "barra_frente": frente, "fase": randf() * TAU,
-	})
+	}
+	inimigos.append(entrada)
+	if tipo == "chefe":
+		chefe = entrada
 
 func _atualizar_barra_inimigo(e: Dictionary) -> void:
 	var fracao := clampf(float(e["vida"]) / float(e["vida_max"]), 0.0, 1.0)
 	var frente := e["barra_frente"] as MeshInstance3D
 	frente.scale.x = maxf(fracao, 0.001)
-	frente.position.x = -(1.0 - fracao) * 0.81
+	var meia_largura := 2.22 if String(e["tipo"]) == "chefe" else 0.81
+	frente.position.x = -(1.0 - fracao) * meia_largura
 
 func _ferir_inimigo(e: Dictionary, dano: float) -> void:
 	if float(e["vida"]) <= 0.0:
 		return
 	e["vida"] = float(e["vida"]) - dano
 	_atualizar_barra_inimigo(e)
+	_tocar_som("impacto", -9.0)
 	var raiz := e["node"] as Node3D
 	_efeito_esfera(raiz.global_position + Vector3(0, 1.8, 0), Color(1, 0.45, 0.35), 0.9)
 	if float(e["vida"]) <= 0.0:
 		var stats: Dictionary = e["stats"]
 		World.particulas(self, raiz.global_position + Vector3(0, 1.8, 0), Color(0.85, 0.5, 1), 46, 1.1, 3.2, 1.1, 0.08, true)
 		raiz.visible = false
-		e["respawn_em"] = tempo + 45.0
+		var eh_chefe := String(e["tipo"]) == "chefe"
+		e["respawn_em"] = tempo + (600.0 if eh_chefe else 45.0)
 		cristais += int(stats["cristais"])
 		_ganhar_xp(int(stats["xp"]))
-		_anunciar("%s derrotado! +%d XP, +%d cristais." % [stats["nome"], int(stats["xp"]), int(stats["cristais"])])
+		_tocar_som("cristal", -4.0)
+		if eh_chefe:
+			_tocar_som("explosao", 2.0)
+			_efeito_esfera(raiz.global_position + Vector3(0, 4, 0), Color(1, 0.55, 0.2), 9.0)
+			_anunciar("☠ DRAGÃO ANCESTRAL DERROTADO! +%d XP, +%d cristais. Você é uma lenda!" % [int(stats["xp"]), int(stats["cristais"])])
+			chefe_rugiu = false
+		else:
+			_anunciar("%s derrotado! +%d XP, +%d cristais." % [stats["nome"], int(stats["xp"]), int(stats["cristais"])])
 		_atualizar_hud()
 
 func _atualizar_inimigos(delta: float) -> void:
@@ -538,7 +866,11 @@ func _atualizar_inimigos(delta: float) -> void:
 		var dist_jogador := raiz.global_position.distance_to(pos_jogador)
 		var dist_spawn := raiz.global_position.distance_to(e["spawn"])
 		var distraido := tempo < float(e["distraido_ate"])
-		var perseguindo := dist_jogador < float(stats["aggro"]) and dist_spawn < 48.0 and not distraido
+		var perseguindo := dist_jogador < float(stats["aggro"]) and dist_spawn < 62.0 and not distraido and not _jogador_seguro()
+		if String(e["tipo"]) == "chefe" and perseguindo and not chefe_rugiu:
+			chefe_rugiu = true
+			_tocar_som("rugido_chefe", 3.0)
+			_anunciar("☠ O DRAGÃO ANCESTRAL desperta nas Ruínas!")
 		var destino: Vector3
 		var velocidade := float(stats["vel"])
 		if perseguindo:
@@ -562,8 +894,13 @@ func _atualizar_inimigos(delta: float) -> void:
 		var direcao := destino - raiz.global_position
 		direcao.y = 0
 		if direcao.length() > 0.6 and velocidade > 0.0:
-			raiz.position += direcao.normalized() * velocidade * delta
-			raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(direcao.x, direcao.z), minf(1.0, delta * 7.0))
+			var nova_pos: Vector3 = raiz.position + direcao.normalized() * velocidade * delta
+			# ZONA SEGURA: inimigo nunca entra — para na borda e desiste.
+			if _zona_segura_em(nova_pos, 1.5).is_empty():
+				raiz.position = nova_pos
+				raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(direcao.x, direcao.z), minf(1.0, delta * 7.0))
+			else:
+				e["destino_patrulha"] = e["spawn"]
 		elif perseguindo:
 			var olhar := pos_jogador - raiz.global_position
 			raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(olhar.x, olhar.z), minf(1.0, delta * 9.0))
@@ -583,6 +920,25 @@ func _atualizar_inimigos(delta: float) -> void:
 				raiz.position.y = 0.12 + sin(fase * 0.8) * 0.1
 				var braco := (e["partes"] as Dictionary)["braco"] as Node3D
 				braco.rotation.x = -0.7 if perseguindo and dist_jogador <= float(stats["alcance"]) + 4.0 else sin(fase * 0.8) * 0.12
+			"lobo":
+				var patas: Dictionary = (e["partes"] as Dictionary)["patas"]
+				var galope := sin(fase * 1.7) * (0.85 if velocidade > 1.0 else 0.06)
+				(patas["fd"] as Node3D).rotation.x = galope
+				(patas["te"] as Node3D).rotation.x = galope
+				(patas["fe"] as Node3D).rotation.x = -galope
+				(patas["td"] as Node3D).rotation.x = -galope
+				raiz.position.y = absf(sin(fase * 1.7)) * 0.16 * (1.0 if velocidade > 1.0 else 0.0)
+				((e["partes"] as Dictionary)["cabeca"] as Node3D).rotation.x = sin(fase * 1.7) * 0.12
+			"cultista":
+				_animar_humano(e["partes"], fase * 1.15, clampf(velocidade / 6.0, 0.0, 0.8), perseguindo and dist_jogador <= float(stats["alcance"]) + 4.0, delta)
+			"chefe":
+				var partes_chefe: Dictionary = e["partes"]
+				var batida := sin(fase * 0.55) * (0.5 if perseguindo else 0.16)
+				(partes_chefe["asa_dir"] as Node3D).rotation.z = -0.18 - batida
+				(partes_chefe["asa_esq"] as Node3D).rotation.z = 0.18 + batida
+				(partes_chefe["pescoco"] as Node3D).rotation.x = sin(fase * 0.4) * 0.09
+				(partes_chefe["cauda"] as Node3D).rotation.y = sin(fase * 0.5) * 0.22
+				raiz.position.y = absf(sin(fase * 0.55)) * (0.55 if perseguindo else 0.12)
 		# Barra de vida sempre virada para a câmera
 		var barra := e["barra"] as Node3D
 		var para_camera := camera.global_position - raiz.global_position
@@ -594,7 +950,40 @@ func _atacar_jogador(e: Dictionary) -> void:
 	var stats: Dictionary = e["stats"]
 	e["recarga_ataque"] = float(stats["recarga"])
 	var raiz := e["node"] as Node3D
-	if String(e["tipo"]) == "mago":
+	if String(e["tipo"]) == "chefe":
+		var dist_chefe := raiz.global_position.distance_to(jogador.global_position)
+		if dist_chefe < 13.0:
+			# Sopro de fogo em área
+			_efeito_esfera(jogador.global_position + Vector3(0, 2.2, 0), Color(1, 0.5, 0.15), 5.5)
+			World.particulas(self, raiz.global_position + Vector3(0, 5.5, 0), Color(1, 0.55, 0.2), 60, 2.5, 4.5, 1.2, 0.11, true)
+			_tocar_som("conjurar_fogo", 2.0)
+			_receber_dano(float(stats["dano"]) + float(nivel) * 0.8)
+			_anunciar("🔥 O dragão soprou fogo em você!")
+		else:
+			# Leque de 5 bolas de fogo
+			_tocar_som("conjurar_fogo", 0.0)
+			for i_bola in 5:
+				var no_bola := Node3D.new()
+				no_bola.position = raiz.global_position + Vector3(0, 6.2, 0)
+				add_child(no_bola)
+				World.esfera(no_bola, Vector3.ZERO, 0.55, Color(1, 0.52, 0.16), 3.2)
+				World.luz(no_bola, Vector3.ZERO, Color(1, 0.5, 0.18), 1.8, 10.0)
+				World.particulas(no_bola, Vector3.ZERO, Color(1, 0.6, 0.22), 18, 0.35, 0.9, 0.8, 0.07)
+				var alvo_bola := jogador.global_position + Vector3(randf_range(-4.5, 4.5), 1.7, randf_range(-4.5, 4.5))
+				projeteis.append({"node": no_bola, "vel": (alvo_bola - no_bola.position).normalized() * 30.0, "dano": float(stats["dano"]) * 0.62 + float(nivel) * 0.6, "vida": 3.4, "cor": Color(1, 0.52, 0.16), "do_inimigo": true})
+	elif String(e["tipo"]) == "cultista":
+		var no_flecha := Node3D.new()
+		no_flecha.position = raiz.global_position + Vector3(0, 2.6, 0)
+		add_child(no_flecha)
+		var flecha := World.cilindro(no_flecha, Vector3.ZERO, 0.035, 1.15, Color(0.6, 0.44, 0.26), false, 0, World.mat_madeira(Color(0.6, 0.44, 0.26)))
+		flecha.rotation_degrees = Vector3(90, 0, 0)
+		World.esfera(no_flecha, Vector3(0, 0, 0.55), 0.13, Color(1, 0.55, 0.25), 2.4)
+		World.particulas(no_flecha, Vector3.ZERO, Color(1, 0.6, 0.3), 8, 0.12, 0.4, 0.6, 0.04)
+		var alvo_flecha := jogador.global_position + Vector3(0, 1.7, 0)
+		var vel_flecha := (alvo_flecha - no_flecha.position).normalized() * 38.0
+		no_flecha.look_at(no_flecha.position + vel_flecha, Vector3.UP)
+		projeteis.append({"node": no_flecha, "vel": vel_flecha, "dano": float(stats["dano"]) + float(nivel) * 0.6, "vida": 2.4, "cor": Color(1, 0.55, 0.25), "do_inimigo": true})
+	elif String(e["tipo"]) == "mago":
 		var no := Node3D.new()
 		no.position = raiz.global_position + Vector3(0, 2.9, 0)
 		add_child(no)
@@ -627,8 +1016,20 @@ func _montar_jogador() -> void:
 	(partes_jogador["raiz"] as Node3D).scale = Vector3.ONE * 1.32
 	manto_mesh = partes_jogador["peito"]
 	aura = World.luz(visual_jogador, Vector3(0, 1.9, 0), Color(1, 0.85, 0.5), 1.05, 9.0)
+	aura_shader_mat = World.mat_aura_shader(Color(1, 0.85, 0.45))
+	var esfera_aura := SphereMesh.new()
+	esfera_aura.radius = 1.05
+	esfera_aura.height = 2.9
+	esfera_aura.radial_segments = 24
+	esfera_aura.rings = 16
+	esfera_aura.material = aura_shader_mat
+	aura_visual = MeshInstance3D.new()
+	aura_visual.mesh = esfera_aura
+	aura_visual.position = Vector3(0, 1.55, 0)
+	visual_jogador.add_child(aura_visual)
 	camera = Camera3D.new()
 	camera.fov = 68.0
+	camera.far = 780.0
 	add_child(camera)
 
 func _animar_humano(partes: Dictionary, fase: float, intensidade: float, conjurando: bool, delta: float) -> void:
@@ -675,14 +1076,17 @@ func _physics_process(delta: float) -> void:
 	_atualizar_camera(delta)
 	_atualizar_guardioes(delta)
 	_atualizar_inimigos(delta)
+	_atualizar_npcs(delta)
+	_atualizar_ciclo_e_clima(delta)
+	_atualizar_estado_segura_e_chefe()
+	timer_fala_npc -= delta
+	if int(tempo * 2.0) != int((tempo - delta) * 2.0):
+		_atualizar_musica()
 	for nuvem_no in nuvens:
 		var n := nuvem_no as Node3D
 		n.position.x += delta * 1.15
-		if n.position.x > 240.0:
-			n.position.x = -240.0
-	if agua_material:
-		agua_material.uv1_offset.x += delta * 0.018
-		agua_material.uv1_offset.y += delta * 0.011
+		if n.position.x > 350.0:
+			n.position.x = -350.0
 	timer_minimapa += delta
 	if minimapa and timer_minimapa > 0.22:
 		timer_minimapa = 0.0
@@ -694,6 +1098,7 @@ func _physics_process(delta: float) -> void:
 				var ep: Vector3 = (e["node"] as Node3D).global_position
 				pontos.append(Vector2(ep.x, ep.z))
 		minimapa.inimigos_pos = pontos
+		minimapa.seguras_pos = zonas_seguras.map(func(z: Dictionary) -> Dictionary: return {"pos": Vector2((z["centro"] as Vector3).x, (z["centro"] as Vector3).z), "raio": float(z["raio"])})
 		minimapa.queue_redraw()
 	_atualizar_projeteis(delta)
 	_atualizar_zonas(delta)
@@ -703,6 +1108,29 @@ func _physics_process(delta: float) -> void:
 		timer_sync = 0.0
 		if multiplayer.multiplayer_peer != null and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
 			rpc("_sincronizar", nome_jogador, jogador.global_position, yaw, Spells.titulo_honra(honra))
+
+func _atualizar_estado_segura_e_chefe() -> void:
+	var zona := _zona_segura_em(jogador.global_position)
+	var nome_zona := String(zona.get("nome", ""))
+	if nome_zona != em_zona_segura:
+		em_zona_segura = nome_zona
+		if nome_zona != "":
+			_anunciar("🛡️ Zona Segura: " + nome_zona + " — nenhum monstro pode entrar aqui.")
+		_atualizar_musica()
+	if rotulo_segura:
+		rotulo_segura.visible = nome_zona != ""
+		if nome_zona != "":
+			rotulo_segura.text = "🛡️ ZONA SEGURA — " + nome_zona
+	if painel_chefe:
+		var mostrar := false
+		if not chefe.is_empty() and float(chefe["vida"]) > 0.0:
+			var dist_chefe := (chefe["node"] as Node3D).global_position.distance_to(jogador.global_position)
+			mostrar = dist_chefe < 85.0
+			if mostrar:
+				barra_chefe.max_value = float(chefe["vida_max"])
+				barra_chefe.value = float(chefe["vida"])
+				rotulo_chefe.text = "☠ DRAGÃO ANCESTRAL — %d/%d" % [maxi(0, int(chefe["vida"])), int(chefe["vida_max"])]
+		painel_chefe.visible = mostrar
 
 func _mover_jogador(delta: float) -> void:
 	var entrada := Vector2.ZERO
@@ -739,11 +1167,12 @@ func _mover_jogador(delta: float) -> void:
 			jogador.velocity.y = -0.5
 			if Input.is_key_pressed(KEY_SPACE):
 				jogador.velocity.y = 8.5
+				_tocar_som("pulo", -8.0)
 		else:
 			jogador.velocity.y -= 22.0 * delta
 	jogador.move_and_slide()
-	jogador.global_position.x = clampf(jogador.global_position.x, -160.0, 160.0)
-	jogador.global_position.z = clampf(jogador.global_position.z, -160.0, 160.0)
+	jogador.global_position.x = clampf(jogador.global_position.x, -292.0, 292.0)
+	jogador.global_position.z = clampf(jogador.global_position.z, -292.0, 292.0)
 	if jogador.global_position.y < 0.4:
 		jogador.global_position.y = 0.4
 	if direcao.length() > 0.1:
@@ -755,6 +1184,12 @@ func _mover_jogador(delta: float) -> void:
 	visual_jogador.rotation.x = intensidade * 0.13
 	_animar_humano(partes_jogador, fase_anim, intensidade, tempo < conjurando_ate, delta)
 	aura.light_color = _cor_aura()
+	if aura_shader_mat:
+		aura_shader_mat.set_shader_parameter("cor_aura", _cor_aura())
+	timer_passo -= delta
+	if intensidade > 0.25 and jogador.is_on_floor() and timer_passo <= 0.0:
+		timer_passo = lerpf(0.52, 0.3, intensidade)
+		_tocar_som("passo", -13.0)
 
 func _atualizar_camera(_delta: float) -> void:
 	var distancia := 11.0
@@ -764,8 +1199,9 @@ func _atualizar_camera(_delta: float) -> void:
 	camera.look_at(alvo, Vector3.UP)
 
 func _regenerar(delta: float) -> void:
-	vida = minf(vida_max, vida + 2.2 * delta)
-	mana = minf(mana_max, mana + (30.0 if mana_infinita else 7.0) * delta)
+	var seguro := _jogador_seguro()
+	vida = minf(vida_max, vida + (11.0 if seguro else 2.2) * delta)
+	mana = minf(mana_max, mana + (30.0 if mana_infinita else (22.0 if seguro else 7.0)) * delta)
 	_atualizar_barras()
 
 # ============================================================ COMBATE
@@ -819,6 +1255,25 @@ func _conjurar() -> void:
 		World.particulas(self, ponta.global_position, magia["cor"], 26, 0.22, 2.1, 0.75, 0.055, true)
 	var categoria := String(magia["categoria"])
 	var cor: Color = magia["cor"]
+	match categoria:
+		"Cura":
+			_tocar_som("cura", -3.0)
+		"Defesa":
+			_tocar_som("escudo", -3.0)
+		"Supremo", "Controle de Área":
+			_tocar_som("explosao", -5.0)
+		_:
+			match String(magia["elemento"]):
+				"Fogo":
+					_tocar_som("conjurar_fogo", -4.0)
+				"Gelo":
+					_tocar_som("conjurar_gelo", -4.0)
+				"Raio":
+					_tocar_som("conjurar_raio", -4.0)
+				"Sombra":
+					_tocar_som("conjurar_sombra", -4.0)
+				_:
+					_tocar_som("conjurar_luz", -4.0)
 	var dano := float(magia["dano"]) * Spells.multiplicador_honra(honra) * float(Spells.varinhas()[varinha_atual]["bonus_dano"])
 	match categoria:
 		"Cura":
@@ -1019,12 +1474,14 @@ func _atualizar_guardioes(delta: float) -> void:
 		var dist_jogador := no.global_position.distance_to(jogador.global_position)
 		var dist_centro := no.global_position.distance_to(zona["centro"])
 		g["recarga_ataque"] = float(g["recarga_ataque"]) - delta
-		# Guardião só persegue dentro da própria área.
-		if dist_jogador < 30.0 and dist_centro < float(zona["raio"]) + 4.0:
+		# Guardião só persegue dentro da própria área e nunca entra em zona segura.
+		if dist_jogador < 30.0 and dist_centro < float(zona["raio"]) + 4.0 and not _jogador_seguro():
 			var direcao := (jogador.global_position - no.global_position)
 			direcao.y = 0
 			if direcao.length() > 3.2:
-				no.position += direcao.normalized() * 4.6 * delta
+				var nova_pos_g: Vector3 = no.position + direcao.normalized() * 4.6 * delta
+				if _zona_segura_em(nova_pos_g, 1.5).is_empty():
+					no.position = nova_pos_g
 			no.rotation.y = atan2(direcao.x, direcao.z)
 			if dist_jogador < 4.2 and float(g["recarga_ataque"]) <= 0.0:
 				g["recarga_ataque"] = 1.4
@@ -1035,8 +1492,8 @@ func _atualizar_guardioes(delta: float) -> void:
 			no.position += volta.normalized() * 3.0 * delta
 
 func _receber_dano(dano: float) -> void:
-	if modo_deus:
-		return
+	if modo_deus or _jogador_seguro():
+		return # zona segura: nenhum dano de monstro atravessa a cúpula
 	if tempo < escudo_ate:
 		dano *= 0.25
 	vida -= dano
@@ -1077,6 +1534,7 @@ func _atualizar_zonas(delta: float) -> void:
 		viga.material_override = World.material(Color(1, 0.84, 0.3), 1.4) # portão reage: dourado
 		_ganhar_xp(160)
 		_anunciar("ÁREA DOMINADA: %s! +60 cristais. %s aprova." % [dentro["nome"], faccao])
+		_tocar_som("porta_zona", -2.0)
 		_salvar_save()
 		# Missão contínua: nova onda de guardiões depois de um tempo.
 		var zona_ref := dentro
@@ -1099,6 +1557,7 @@ func _ganhar_xp(quantidade: int) -> void:
 		vida = vida_max
 		mana = mana_max
 		_anunciar("NÍVEL %d! Novas magias podem ter desbloqueado no Grimório." % nivel)
+		_tocar_som("nivel_up", -2.0)
 	_atualizar_hud()
 
 func _alterar_honra(delta_honra: int, motivo: String) -> void:
@@ -1109,6 +1568,11 @@ func _alterar_honra(delta_honra: int, motivo: String) -> void:
 	_atualizar_hud()
 
 func _interagir() -> void:
+	for npc in npcs:
+		if (npc["node"] as Node3D).global_position.distance_to(jogador.global_position) < 7.5:
+			_anunciar("💬 %s (%s): \"%s\"" % [npc["nome"], npc["papel"], npc["fala"]])
+			_tocar_som("fala_npc", -5.0)
+			return
 	var escola := Vector3(0, 0, -95)
 	if jogador.global_position.distance_to(escola + Vector3(-12, 0, 18)) < 6.0:
 		_alterar_honra(5, "Altar da Luz:")
@@ -1258,6 +1722,32 @@ func _montar_hud() -> void:
 	rotulo_missao.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	rotulo_missao.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	painel_missao.add_child(rotulo_missao)
+	# Indicador de zona segura (abaixo do anúncio)
+	rotulo_segura = _rotulo("", 20)
+	rotulo_segura.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	rotulo_segura.position = Vector2(-260, 64)
+	rotulo_segura.size = Vector2(520, 34)
+	rotulo_segura.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rotulo_segura.add_theme_color_override("font_color", Color(0.62, 1, 0.72))
+	rotulo_segura.visible = false
+	hud.add_child(rotulo_segura)
+	# Barra de vida do CHEFE (topo central, aparece perto das Ruínas)
+	painel_chefe = PanelContainer.new()
+	painel_chefe.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	painel_chefe.position = Vector2(-330, 104)
+	painel_chefe.size = Vector2(660, 74)
+	painel_chefe.visible = false
+	painel_chefe.add_theme_stylebox_override("panel", _estilo(Color(0.16, 0.05, 0.08, 0.82), Color(1, 0.45, 0.3, 0.95), 16, 2))
+	hud.add_child(painel_chefe)
+	var caixa_chefe := VBoxContainer.new()
+	caixa_chefe.add_theme_constant_override("separation", 4)
+	painel_chefe.add_child(caixa_chefe)
+	rotulo_chefe = _rotulo("☠ DRAGÃO ANCESTRAL", 19)
+	rotulo_chefe.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rotulo_chefe.add_theme_color_override("font_color", Color(1, 0.72, 0.55))
+	caixa_chefe.add_child(rotulo_chefe)
+	barra_chefe = _barra(Color(0.75, 0.12, 0.1), Color(1, 0.55, 0.2), 0, 2600, 610, 20)
+	caixa_chefe.add_child(barra_chefe)
 	# Mira elegante
 	var mira := MiraVisual.new()
 	mira.set_anchors_preset(Control.PRESET_CENTER)
@@ -1381,6 +1871,28 @@ func _montar_painel_menu() -> void:
 	for q in ["Baixo", "Médio", "Alto", "Ultra"]:
 		var nome_q: String = q
 		linha_q.add_child(_botao(nome_q, func() -> void: _aplicar_qualidade(nome_q)))
+	caixa.add_child(_rotulo("🎵 Volume da música:"))
+	var slider_musica := HSlider.new()
+	slider_musica.min_value = 0.0
+	slider_musica.max_value = 1.0
+	slider_musica.step = 0.05
+	slider_musica.value = volume_musica
+	slider_musica.value_changed.connect(func(valor: float) -> void:
+		volume_musica = valor
+		_aplicar_volumes()
+	)
+	caixa.add_child(slider_musica)
+	caixa.add_child(_rotulo("🔊 Volume dos efeitos:"))
+	var slider_efeitos := HSlider.new()
+	slider_efeitos.min_value = 0.0
+	slider_efeitos.max_value = 1.0
+	slider_efeitos.step = 0.05
+	slider_efeitos.value = volume_efeitos
+	slider_efeitos.value_changed.connect(func(valor: float) -> void:
+		volume_efeitos = valor
+		_tocar_som("cristal", -6.0)
+	)
+	caixa.add_child(slider_efeitos)
 	caixa.add_child(_rotulo("Varinhas especiais (honra/cristais):"))
 	for i in Spells.varinhas().size():
 		var v: Dictionary = Spells.varinhas()[i]
@@ -1507,9 +2019,16 @@ func _montar_painel_admin() -> void:
 		_anunciar("Mana infinita e modo deus: " + str(mana_infinita))
 	))
 	caixa_admin_funcoes.add_child(_botao("Dia / Noite", func() -> void:
-		var noite := sol.light_energy > 0.5
-		sol.light_energy = 0.25 if noite else 1.25
-		sol.rotation_degrees = Vector3(-18, -35, 0) if noite else Vector3(-52, -35, 0)
+		ciclo_dia = 0.78 if ciclo_dia < 0.55 else 0.3
+		_atualizar_musica(true)
+	))
+	caixa_admin_funcoes.add_child(_botao("Teleportar: Ruínas (CHEFE)", func() -> void:
+		jogador.global_position = Vector3(218, 2, -158)
+		painel_admin.visible = false
+	))
+	caixa_admin_funcoes.add_child(_botao("Teleportar: Cidade Segura", func() -> void:
+		jogador.global_position = Vector3(0, 2, 24)
+		painel_admin.visible = false
 	))
 	for zona in zonas:
 		var z: Dictionary = zona
@@ -1692,6 +2211,7 @@ func _salvar_save() -> void:
 		"varinhas": varinhas_desbloqueadas, "relacoes": relacoes,
 		"posicao": [jogador.global_position.x, jogador.global_position.y, jogador.global_position.z],
 		"zonas_dono": zonas.map(func(z: Dictionary) -> String: return String(z["dono"])),
+		"volume_musica": volume_musica, "volume_efeitos": volume_efeitos,
 	}
 	var arquivo := FileAccess.open(CAMINHO_SAVE, FileAccess.WRITE)
 	if arquivo:
@@ -1727,6 +2247,9 @@ func _carregar_save() -> void:
 	var pos: Array = dados.get("posicao", [0, 1.2, 8])
 	if pos.size() == 3:
 		jogador.global_position = Vector3(float(pos[0]), float(pos[1]), float(pos[2]))
+	volume_musica = clampf(float(dados.get("volume_musica", 0.8)), 0.0, 1.0)
+	volume_efeitos = clampf(float(dados.get("volume_efeitos", 0.9)), 0.0, 1.0)
+	_aplicar_volumes()
 	var donos: Array = dados.get("zonas_dono", [])
 	for i in mini(donos.size(), zonas.size()):
 		if String(donos[i]) != "":
