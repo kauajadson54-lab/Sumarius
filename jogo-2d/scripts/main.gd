@@ -1,5 +1,5 @@
 extends Node2D
-## Sumarius 2D v3.1 — luta estilo Z Legends 3 com personagens de Harry Potter.
+## Sumarius 2D v3.2 — luta estilo Z Legends 3 com personagens de Harry Potter.
 ## Jogo de fã, não comercial e não oficial. Arte e sons originais por código.
 ## Spritesheet novo: 19 frames de 192x256 (0 idle, 1 idle2, 2-5 andar, 6 pulo,
 ## 7 dash, 8/9/10 combo, 11 pesado, 12 cast, 13 ultimate, 14 defesa, 15 hurt,
@@ -11,7 +11,7 @@ const CHAO := 605.0
 const ALTURA_LUTADOR := 315.0  # altura na tela p/ escala 1.0 (personagem grande)
 
 var save := {"moedas": 500, "desbloqueados": ["harry", "ron"], "historia": 0,
-	"musica": 0.7, "sfx": 0.9, "dificuldade": 1, "vitorias": 0}
+	"musica": 0.7, "sfx": 0.9, "vozes": 0.9, "nome_mp": "Bruxo", "dificuldade": 1, "vitorias": 0}
 var tela := "menu"
 var ui: CanvasLayer
 var raiz_ui: Control
@@ -72,6 +72,22 @@ var fundo_fg: Sprite2D
 var resultado_moedas := 0
 var pausado := false
 var pausa_camada: Control
+# v3.2: painel do desenvolvedor (só Jadsom) + torneio multiplayer + gestos do HUD limpo
+const SENHA_DEV := "troque-esta-senha"  # TROQUE pela sua senha de desenvolvedor
+var dev_ativo := false
+var dev_deus := false
+var dev_mana := false
+var dev_dano := false
+var dev_liberado := false
+var dev_fps := false
+var dev_velocidade := 1.0
+var dev_logo_t := -1.0
+var fps_rotulo: Label
+var gesto := {"ultimo_dir": {}, "dash_pulso": 0, "atq_t": 0.0, "z_t": 0.0, "sopro_feito": false, "ant_esq": false, "ant_dir": false}
+var voz_cd := {}
+var mp := {"ativo": false, "host": false, "nome": "Bruxo", "personagem": "harry",
+	"jogadores": {}, "chave": [], "tamanho": 4, "rodada": 0, "chat": [], "ip": "127.0.0.1",
+	"luta_net": false, "oponente_peer": 0, "input_remoto": {}, "snap_t": 0.0, "proj_nos": []}
 
 class BarraChanfrada:
 	extends Control
@@ -190,6 +206,7 @@ class Lutador:
 	var anel_aura: Polygon2D
 	var vassoura: Polygon2D
 	var estrelas: Label
+	var circulo: Node2D
 	func set_pose(p: int) -> void:
 		pose = p
 		if not sprite:
@@ -218,6 +235,16 @@ func _ready() -> void:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		sfx_players.append(p)
+	fps_rotulo = Label.new()
+	fps_rotulo.position = Vector2(8, 688)
+	fps_rotulo.add_theme_font_size_override("font_size", 20)
+	fps_rotulo.add_theme_color_override("font_color", Color(0.6, 1, 0.6))
+	fps_rotulo.visible = false
+	ui.add_child(fps_rotulo)
+	multiplayer.peer_connected.connect(_mp_peer_conectado)
+	multiplayer.peer_disconnected.connect(_mp_peer_desconectado)
+	multiplayer.connected_to_server.connect(_mp_conectado)
+	multiplayer.connection_failed.connect(_mp_falhou)
 	mostrar_menu()
 
 # ---------- utilidades ----------
@@ -248,6 +275,51 @@ func tocar_musica(nome: String) -> void:
 	musica_player.stream = s
 	musica_player.volume_db = linear_to_db(maxf(0.001, float(save.musica) * 0.8))
 	musica_player.play()
+
+func falar_id(id: String, tipo: String) -> void:
+	var caminho := "res://assets/vozes/" + id + "_" + tipo + ".wav"
+	if not ResourceLoader.exists(caminho):
+		return
+	var chave := id + tipo
+	if tempo_global - float(voz_cd.get(chave, -9.0)) < 1.1:
+		return
+	voz_cd[chave] = tempo_global
+	var p: AudioStreamPlayer = sfx_players[sfx_idx]
+	sfx_idx = (sfx_idx + 1) % sfx_players.size()
+	p.stream = load(caminho)
+	p.volume_db = linear_to_db(maxf(0.001, float(save.get("vozes", 0.9))))
+	p.play()
+
+func falar(l: Lutador, tipo: String, texto := "") -> void:
+	falar_id(l.id, tipo)
+	if texto != "":
+		balao(l, texto)
+
+func anel_choque(pos: Vector2, cor: Color, raio_max := 150.0) -> void:
+	var anel := Line2D.new()
+	var pts := PackedVector2Array()
+	for i in 33:
+		var a := TAU * i / 32.0
+		pts.append(Vector2(cos(a), sin(a)) * 10.0)
+	anel.points = pts
+	anel.width = 7.0
+	anel.default_color = Color(cor.r, cor.g, cor.b, 0.9)
+	anel.position = pos
+	anel.z_index = 24
+	mundo.add_child(anel)
+	anel.set_meta("cresce", raio_max / 10.0)
+	fantasmas.append({"no": anel, "vida": 0.42, "vida_max": 0.42})
+
+func linhas_velocidade(pos: Vector2, dir: int, cor: Color) -> void:
+	for i in 7:
+		var linha := Line2D.new()
+		var y := pos.y - 230.0 + i * 34.0
+		linha.points = PackedVector2Array([Vector2(pos.x - dir * 30, y), Vector2(pos.x - dir * rng.randf_range(150, 280), y)])
+		linha.width = 4.0
+		linha.default_color = Color(cor.r, cor.g, cor.b, 0.65)
+		linha.z_index = 14
+		mundo.add_child(linha)
+		fantasmas.append({"no": linha, "vida": 0.22, "vida_max": 0.22})
 
 func salvar() -> void:
 	var f := FileAccess.open("user://sumarius2d_save.json", FileAccess.WRITE)
@@ -412,13 +484,15 @@ func sprite_ui(id: String, pos: Vector2, altura: float, virado := false, pai: No
 	tr.stretch_mode = TextureRect.STRETCH_SCALE
 	tr.flip_h = virado
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	(pai if pai else raiz_ui).add_child(tr)
 	anim_ui.append({"no": tr, "atlas": atlas, "fw": fw, "fh": fh, "nova": nova,
 		"base_y": pos.y, "t": rng.randf() * 0.5, "fase": rng.randf() * TAU})
 	return tr
 
 func desbloqueado(id: String) -> bool:
+	if dev_liberado:
+		return true
 	return id in save.desbloqueados
 
 func frase(id: String, tipo: int) -> String:
@@ -502,7 +576,17 @@ func mostrar_menu() -> void:
 				mostrar_historia()
 			else:
 				mostrar_selecao(), Color(0.16, 0.12, 0.38, 0.95), 20 if m[0].length() > 15 else 23)
-	rotulo("Jogo de fã, não comercial e não oficial. Arte e sons originais gerados por código.", 19, Color(0.88, 0.88, 0.96, 0.95), Vector2(240, 682), null, 800)
+	botao("🌐 TORNEIO MULTIPLAYER", Rect2(415, 594, 450, 54), func() -> void: mostrar_mp(), Color(0.12, 0.4, 0.42, 0.97), 24)
+	var dev_btn := botao("⚙", Rect2(1226, 664, 44, 44), func() -> void: abrir_login_dev(), Color(0.1, 0.09, 0.24, 0.55), 20)
+	dev_btn.modulate.a = 0.55
+	var segurar_logo := Button.new()
+	segurar_logo.position = Vector2(390, 20)
+	segurar_logo.size = Vector2(500, 110)
+	segurar_logo.modulate.a = 0.0
+	segurar_logo.button_down.connect(func() -> void: dev_logo_t = tempo_global)
+	segurar_logo.button_up.connect(func() -> void: dev_logo_t = -1.0)
+	raiz_ui.add_child(segurar_logo)
+	rotulo("Jogo de fã, não comercial e não oficial.", 16, Color(0.88, 0.88, 0.96, 0.8), Vector2(240, 690), null, 800)
 
 # ---------- seleção estilo Z Legends ----------
 func mostrar_selecao() -> void:
@@ -770,7 +854,16 @@ func mostrar_config() -> void:
 			save.dificuldade = i
 			salvar()
 			mostrar_config(), cor, 20)
-	rotulo("PC: setas/WASD, J ataque, K pesado, L dash, F sopro, R rajada (segurar),\nI/O especiais, P ultimate, S defesa, U carregar, T trocar.", 19, Color(0.9, 0.9, 1), Vector2(390, 470), null, 500)
+	rotulo("🗣 Vozes", 26, Color.WHITE, Vector2(400, 468))
+	var sv := HSlider.new()
+	sv.min_value = 0; sv.max_value = 1; sv.step = 0.05; sv.value = float(save.get("vozes", 0.9))
+	sv.position = Vector2(560, 473); sv.size = Vector2(300, 36)
+	sv.value_changed.connect(func(v: float) -> void:
+		save.vozes = v
+		salvar()
+		falar_id("harry", "especial"))
+	raiz_ui.add_child(sv)
+	rotulo("Touch: ◀▶ mover (2 toques = dash), ⬆ pulo, 👊 ataque (segurar = sopro),\n💥 pesado, Z especial (segurar = rajada, ⬆+Z = especial 2), Z⚡ ultimate, 🛡 defesa, 🔋 carregar.", 17, Color(0.9, 0.9, 1), Vector2(390, 470), null, 500)
 	botao("⬅ Voltar", Rect2(520, 545, 240, 62), func() -> void: mostrar_menu())
 
 func mostrar_historia() -> void:
@@ -856,7 +949,7 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.sprite.scale = Vector2.ONE * l.escala_sprite
 	l.base_sprite_y = -l.frame_h * 0.5 * l.escala_sprite + 6.0 * l.escala
 	l.sprite.position.y = l.base_sprite_y
-	l.sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	l.sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	l.add_child(l.sprite)
 	# vassoura (só aparece na entrada voando)
 	l.vassoura = Polygon2D.new()
@@ -901,6 +994,29 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.aura.position.y = -130.0 * l.escala
 	l.aura.emitting = false
 	l.add_child(l.aura)
+	l.circulo = Node2D.new()
+	l.circulo.position.y = 4
+	l.circulo.visible = false
+	for raio_c in [86.0, 64.0]:
+		var anel_c := Line2D.new()
+		var cpts := PackedVector2Array()
+		for i in 33:
+			var a2 := TAU * i / 32.0
+			cpts.append(Vector2(cos(a2) * raio_c, sin(a2) * raio_c * 0.3))
+		anel_c.points = cpts
+		anel_c.width = 5.0
+		anel_c.default_color = Color(l.cor.r, l.cor.g, l.cor.b, 0.95)
+		l.circulo.add_child(anel_c)
+	for i in 8:
+		var runa := Label.new()
+		runa.text = "✦"
+		runa.add_theme_font_size_override("font_size", 26)
+		runa.add_theme_color_override("font_color", l.cor.lightened(0.4))
+		var a3 := TAU * i / 8.0
+		runa.position = Vector2(cos(a3) * 75.0 - 10, sin(a3) * 23.0 - 16)
+		l.circulo.add_child(runa)
+	l.circulo.scale = Vector2.ONE * l.escala
+	l.add_child(l.circulo)
 	l.estrelas = Label.new()
 	l.estrelas.text = "★  ★  ★"
 	l.estrelas.add_theme_font_size_override("font_size", 34)
@@ -1139,7 +1255,7 @@ func atualizar_entrada(delta: float) -> void:
 			poeira_chao(l.position, 16)
 			shake = maxf(shake, 3.5 if l.entrada_tipo == "salto" else 1.6)
 			tocar("dash" if l.entrada_tipo in ["vassoura", "fumaca_negra"] else "feitico", 0.65)
-			balao(l, frase(l.id, 0))
+			falar(l, "entrada", frase(l.id, 0))
 	if estado_luta == "entrada" and todos and entrada_fase == 0 and entrada_t > 1.8:
 		entrada_fase = 1
 		estado_luta = "prontos"
@@ -1194,51 +1310,46 @@ func anunciar(texto: String, cor := Color(1, 0.85, 0.4), grande := false) -> voi
 # ---------- HUD ----------
 func criar_hud() -> void:
 	hud.hp0 = BarraChanfrada.new()
-	hud.hp0.position = Vector2(112, 18)
-	hud.hp0.size = Vector2(452, 36)
+	hud.hp0.position = Vector2(84, 14)
+	hud.hp0.size = Vector2(478, 24)
 	hud.hp0.cor = Color(0.35, 0.92, 0.42)
 	raiz_ui.add_child(hud.hp0)
 	hud.hp1 = BarraChanfrada.new()
-	hud.hp1.position = Vector2(716, 18)
-	hud.hp1.size = Vector2(452, 36)
+	hud.hp1.position = Vector2(718, 14)
+	hud.hp1.size = Vector2(478, 24)
 	hud.hp1.cor = Color(0.35, 0.92, 0.42)
 	hud.hp1.invertida = true
 	raiz_ui.add_child(hud.hp1)
 	hud.mp0 = BarraChanfrada.new()
-	hud.mp0.position = Vector2(116, 58)
-	hud.mp0.size = Vector2(362, 24)
+	hud.mp0.position = Vector2(88, 42)
+	hud.mp0.size = Vector2(330, 14)
 	hud.mp0.cor = Color(0.35, 0.68, 1.0)
 	hud.mp0.segmentada = true
 	raiz_ui.add_child(hud.mp0)
 	hud.mp1 = BarraChanfrada.new()
-	hud.mp1.position = Vector2(802, 58)
-	hud.mp1.size = Vector2(362, 24)
+	hud.mp1.position = Vector2(862, 42)
+	hud.mp1.size = Vector2(330, 14)
 	hud.mp1.cor = Color(0.78, 0.48, 1.0)
 	hud.mp1.segmentada = true
 	hud.mp1.invertida = true
 	raiz_ui.add_child(hud.mp1)
-	hud.retrato0 = retrato_emoldurado(lutadores[0].id, Vector2(18, 12), 84, Color(0.5, 0.9, 1))
-	hud.retrato1 = retrato_emoldurado(lutadores[1].id, Vector2(1178, 12), 84, Color(1, 0.55, 0.45))
-	hud.nome0 = rotulo(lutadores[0].nome, 23, Color.WHITE, Vector2(126, 84))
-	hud.nome1 = rotulo(lutadores[1].nome, 23, Color.WHITE, Vector2(716, 84), null, 448)
+	hud.retrato0 = retrato_emoldurado(lutadores[0].id, Vector2(14, 8), 58, Color(0.5, 0.9, 1))
+	hud.retrato1 = retrato_emoldurado(lutadores[1].id, Vector2(1208, 8), 58, Color(1, 0.55, 0.45))
+	hud.nome0 = rotulo(lutadores[0].nome, 18, Color.WHITE, Vector2(88, 58))
+	hud.nome1 = rotulo(lutadores[1].nome, 18, Color.WHITE, Vector2(744, 58), null, 448)
 	hud.nome1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	# timer central
-	var moldura_timer := Panel.new()
-	moldura_timer.position = Vector2(578, 8)
-	moldura_timer.size = Vector2(124, 78)
-	moldura_timer.add_theme_stylebox_override("panel", estilo_caixa(Color(0.06, 0.05, 0.16, 0.92), 16, Color(0.95, 0.78, 0.38), 3))
-	raiz_ui.add_child(moldura_timer)
-	hud.timer = rotulo("99", 54, Color(1, 0.9, 0.5), Vector2(578, 14), null, 124)
-	hud.combo0 = rotulo("", 46, Color(1, 0.78, 0.3), Vector2(36, 150), null, 300)
+	hud.timer = rotulo("99", 38, Color(1, 0.9, 0.5), Vector2(590, 8), null, 100)
+	hud.combo0 = rotulo("", 40, Color(1, 0.78, 0.3), Vector2(36, 150), null, 300)
 	hud.combo0.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	hud.combo1 = rotulo("", 46, Color(1, 0.55, 0.45), Vector2(944, 150), null, 300)
+	hud.combo1 = rotulo("", 40, Color(1, 0.55, 0.45), Vector2(944, 150), null, 300)
 	hud.combo1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hud.info = rotulo(info_modo(), 21, Color(0.95, 0.95, 1), Vector2(440, 90), null, 400)
+	hud.info = rotulo(info_modo(), 16, Color(0.95, 0.95, 1, 0.75), Vector2(490, 52), null, 300)
 	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(140, 238), null, 1000)
 	anuncio.size = Vector2(1000, 110)
 	hud.banco_nos = []
 	atualizar_banco_hud()
-	botao("⏸", Rect2(716, 118, 54, 50), func() -> void: alternar_pausa(), Color(0.16, 0.12, 0.38, 0.9), 26)
+	botao("⏸", Rect2(618, 52, 44, 40), func() -> void: alternar_pausa(), Color(0.16, 0.12, 0.38, 0.9), 26)
 	criar_controles()
 
 func atualizar_banco_hud() -> void:
@@ -1250,10 +1361,18 @@ func atualizar_banco_hud() -> void:
 	hud.banco_nos = []
 	for lado in 2:
 		for i in bancos[lado].size():
-			var x: float = 112.0 + i * 52.0 if lado == 0 else 1122.0 - i * 52.0
-			var r := retrato_emoldurado(bancos[lado][i], Vector2(x, 112), 44,
+			var x: float = 88.0 + i * 48.0 if lado == 0 else 1148.0 - i * 48.0
+			var r := retrato_emoldurado(bancos[lado][i], Vector2(x, 84), 40,
 				Color(0.5, 0.9, 1) if lado == 0 else Color(1, 0.55, 0.45))
 			hud.banco_nos.append(r)
+			if lado == 0:
+				var tb := Button.new()
+				tb.position = Vector2(x, 84)
+				tb.size = Vector2(40, 40)
+				tb.modulate.a = 0.0
+				tb.pressed.connect(func() -> void: trocar(0))
+				raiz_ui.add_child(tb)
+				hud.banco_nos.append(tb)
 
 func info_modo() -> String:
 	match cfg_luta.modo:
@@ -1261,25 +1380,22 @@ func info_modo() -> String:
 		"torneio": return "🏆 Torneio — luta %d de 4" % (int(cfg_luta.rodada) + 1)
 		"treino": return "🎯 Treino — ⏸ para sair"
 		"historia": return Dados.HISTORIA[int(cfg_luta.capitulo)][0]
+		"torneio_mp": return "🌐 Torneio MP × %s" % String(cfg_luta.get("nome_oponente", "IA"))
+		"mp_net": return "🌐 Torneio MP — duelo online"
 		_: return "%dv%d" % [cfg_luta.time.size(), cfg_luta.inimigos.size()]
 
 func criar_controles() -> void:
-	# esquerda: direcional em setas + sopro/perseguição acima
-	botao_touch("◀", Vector2(76, 626), 47, "esq")
-	botao_touch("▶", Vector2(192, 626), 47, "dir")
-	botao_touch("⬆\nPULO", Vector2(134, 510), 44, "pulo")
-	botao_touch("💨\nSOPRO", Vector2(60, 408), 40, "sopro", Color(0.14, 0.34, 0.42, 0.85))
-	botao_touch("🎯\nDASH", Vector2(204, 408), 40, "dash", Color(0.14, 0.3, 0.5, 0.85))
-	# direita: punho grande no canto + arco de ações
-	botao_touch("👊\nATQ", Vector2(1192, 622), 62, "atq", Color(0.62, 0.24, 0.14, 0.9))
-	botao_touch("💥\nPESADO", Vector2(1196, 492), 46, "pesado", Color(0.55, 0.3, 0.12, 0.88))
-	botao_touch("🛡️\nDEFESA", Vector2(1072, 640), 45, "defesa", Color(0.16, 0.36, 0.5, 0.88))
-	botao_touch("✨\nLEVE", Vector2(1068, 520), 43, "esp1", Color(0.3, 0.22, 0.58, 0.88))
-	botao_touch("🔥\nRAJADA", Vector2(962, 622), 43, "rajada", Color(0.58, 0.3, 0.1, 0.88))
-	botao_touch("Z\nHAB.", Vector2(962, 502), 43, "esp2", Color(0.38, 0.2, 0.62, 0.9))
-	botao_touch("Z⚡\nULT", Vector2(1078, 402), 48, "ult", Color(0.66, 0.44, 0.06, 0.92))
-	botao_touch("🔋\nCARREGAR", Vector2(1200, 384), 40, "carregar", Color(0.18, 0.42, 0.3, 0.88))
-	botao_touch("🔄\nTROCAR", Vector2(872, 410), 36, "tag", Color(0.2, 0.2, 0.44, 0.85))
+	# HUD limpo v3.2: só o essencial. Dash=2 toques na direção, sopro=segurar 👊
+	# ou ⬆+👊, rajada=segurar Z, especial 2=⬆+Z, trocar=tocar no banco (topo).
+	botao_touch("◀", Vector2(64, 642), 40, "esq", Color(0.12, 0.1, 0.3, 0.45))
+	botao_touch("▶", Vector2(158, 642), 40, "dir", Color(0.12, 0.1, 0.3, 0.45))
+	botao_touch("⬆", Vector2(111, 552), 36, "pulo", Color(0.12, 0.1, 0.3, 0.45))
+	botao_touch("👊", Vector2(1206, 634), 52, "atq", Color(0.62, 0.24, 0.14, 0.55))
+	botao_touch("💥", Vector2(1206, 522), 40, "pesado", Color(0.55, 0.3, 0.12, 0.5))
+	botao_touch("🛡️", Vector2(1108, 652), 38, "defesa", Color(0.16, 0.36, 0.5, 0.5))
+	botao_touch("Z", Vector2(1108, 548), 40, "esp", Color(0.38, 0.2, 0.62, 0.55))
+	botao_touch("Z⚡", Vector2(1018, 622), 42, "ult", Color(0.66, 0.44, 0.06, 0.55))
+	botao_touch("🔋", Vector2(1018, 522), 36, "carregar", Color(0.18, 0.42, 0.3, 0.5))
 
 func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor := Color(0.16, 0.12, 0.4, 0.85)) -> void:
 	var b := Button.new()
@@ -1287,7 +1403,7 @@ func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor
 	b.position = centro - Vector2(raio, raio)
 	b.size = Vector2(raio * 2, raio * 2)
 	b.pivot_offset = Vector2(raio, raio)
-	var fonte := 25 if raio >= 58 else (20 if raio >= 43 else 17)
+	var fonte := 34 if raio >= 50 else 27
 	if texto.length() > 9:
 		fonte -= 4
 	b.add_theme_font_size_override("font_size", fonte)
@@ -1315,21 +1431,43 @@ func tecla(codigos: Array) -> bool:
 	return false
 
 func entrada_jogador() -> Dictionary:
+	var dt := get_process_delta_time()
+	var esq: bool = botoes.get("esq", false) or tecla([KEY_LEFT, KEY_A])
+	var dir: bool = botoes.get("dir", false) or tecla([KEY_RIGHT, KEY_D])
+	var pulo: bool = botoes.get("pulo", false) or tecla([KEY_UP, KEY_W, KEY_SPACE])
+	var atq: bool = botoes.get("atq", false) or tecla([KEY_J])
+	var z: bool = botoes.get("esp", false) or tecla([KEY_I, KEY_B])
+	# dash: toque duplo na direção
+	var dash := tecla([KEY_L, KEY_C])
+	for par in [[esq, -1, "ant_esq"], [dir, 1, "ant_dir"]]:
+		if par[0] and not gesto[par[2]]:
+			var ult: float = gesto.ultimo_dir.get(par[1], -9.0)
+			if tempo_global - ult < 0.32:
+				dash = true
+			gesto.ultimo_dir[par[1]] = tempo_global
+		gesto[par[2]] = par[0]
+	# sopro: segurar 👊 ou ⬆+👊
+	gesto.atq_t = gesto.atq_t + dt if atq else 0.0
+	var sopro := tecla([KEY_F, KEY_G]) or (pulo and atq)
+	if atq and gesto.atq_t > 0.42 and not gesto.sopro_feito:
+		sopro = true
+		gesto.sopro_feito = true
+	if not atq:
+		gesto.sopro_feito = false
+	# Z: toque=especial 1, ⬆+Z=especial 2, segurar=rajada
+	gesto.z_t = gesto.z_t + dt if z else 0.0
 	return {
-		"esq": botoes.get("esq", false) or tecla([KEY_LEFT, KEY_A]),
-		"dir": botoes.get("dir", false) or tecla([KEY_RIGHT, KEY_D]),
-		"pulo": botoes.get("pulo", false) or tecla([KEY_UP, KEY_W, KEY_SPACE]),
-		"atq": botoes.get("atq", false) or tecla([KEY_J, KEY_Z]),
+		"esq": esq, "dir": dir, "pulo": pulo,
+		"atq": atq and not sopro,
 		"pesado": botoes.get("pesado", false) or tecla([KEY_K, KEY_X]),
-		"dash": botoes.get("dash", false) or tecla([KEY_L, KEY_C]),
-		"sopro": botoes.get("sopro", false) or tecla([KEY_F, KEY_G]),
-		"rajada": botoes.get("rajada", false) or tecla([KEY_R, KEY_H]),
+		"dash": dash, "sopro": sopro,
+		"rajada": (z and gesto.z_t > 0.38) or tecla([KEY_R, KEY_H]),
 		"carregar": botoes.get("carregar", false) or tecla([KEY_U, KEY_V]),
-		"esp1": botoes.get("esp1", false) or tecla([KEY_I, KEY_B]),
-		"esp2": botoes.get("esp2", false) or tecla([KEY_O, KEY_N]),
+		"esp1": z and not pulo and gesto.z_t <= 0.38,
+		"esp2": (z and pulo) or tecla([KEY_O, KEY_N]),
 		"ult": botoes.get("ult", false) or tecla([KEY_P, KEY_M]),
 		"defesa": botoes.get("defesa", false) or tecla([KEY_S, KEY_DOWN, KEY_SHIFT]),
-		"tag": botoes.get("tag", false) or tecla([KEY_T, KEY_TAB]),
+		"tag": tecla([KEY_T, KEY_TAB]),
 	}
 
 func alternar_pausa() -> void:
@@ -1381,6 +1519,16 @@ func fechar_pausa() -> void:
 # ---------- loop principal ----------
 func _process(delta: float) -> void:
 	tempo_global += delta
+	if dev_logo_t >= 0.0 and tempo_global - dev_logo_t > 2.0:
+		dev_logo_t = -1.0
+		abrir_login_dev()
+	if dev_fps:
+		fps_rotulo.visible = true
+		fps_rotulo.text = "FPS %d" % Engine.get_frames_per_second()
+	else:
+		fps_rotulo.visible = false
+	if tela == "luta" and estado_luta == "luta" and hitstop_t <= 0:
+		Engine.time_scale = dev_velocidade
 	# sprites idle animados das telas fora da luta
 	for i in range(anim_ui.size() - 1, -1, -1):
 		var a: Dictionary = anim_ui[i]
@@ -1480,8 +1628,61 @@ func _process(delta: float) -> void:
 		fim_por_tempo()
 		return
 	tag_cd = maxf(0, tag_cd - delta)
-	controlar(lutadores[0], lutadores[1], entrada_jogador(), delta)
-	controlar_ia(lutadores[1], lutadores[0], delta)
+	if cfg_luta.modo == "mp_net":
+		if mp.host:
+			var lado_local := 0 if int(cfg_luta.get("peer_a", 1)) == 1 else 1
+			controlar(lutadores[lado_local], lutadores[1 - lado_local], entrada_jogador(), delta)
+			controlar(lutadores[1 - lado_local], lutadores[lado_local], mp.input_remoto, delta)
+			mp.snap_t -= delta
+			if mp.snap_t <= 0:
+				mp.snap_t = 0.05
+				var projs: Array = []
+				for pr in projeteis:
+					projs.append([pr.no.position.x, pr.no.position.y, pr.raio, pr.cor.to_html()])
+				mp_snapshot.rpc([
+					lutadores[0].position.x, lutadores[0].position.y, lutadores[0].hp, lutadores[0].mana, lutadores[0].pose, lutadores[0].dir,
+					lutadores[1].position.x, lutadores[1].position.y, lutadores[1].hp, lutadores[1].mana, lutadores[1].pose, lutadores[1].dir,
+					tempo_luta, projs])
+		else:
+			mp_input.rpc_id(1, entrada_jogador())
+			var snap: Array = mp.get("snap", [])
+			if snap.size() >= 14:
+				for i in 2:
+					var l: Lutador = lutadores[i]
+					var bx := i * 6
+					l.position = l.position.lerp(Vector2(float(snap[bx]), float(snap[bx + 1])), 0.55)
+					l.hp = float(snap[bx + 2])
+					l.mana = float(snap[bx + 3])
+					l.dir = int(snap[bx + 5])
+					l.set_pose(int(snap[bx + 4]))
+					l.sprite.flip_h = l.dir < 0
+					ajustar_sombra(l)
+				tempo_luta = float(snap[12])
+				var projs2: Array = snap[13]
+				while mp.proj_nos.size() < projs2.size():
+					var circulo_p := Polygon2D.new()
+					var cpts := PackedVector2Array()
+					for k in 14:
+						var ang := TAU * k / 14.0
+						cpts.append(Vector2(cos(ang), sin(ang)) * 16.0)
+					circulo_p.polygon = cpts
+					circulo_p.z_index = 12
+					mundo.add_child(circulo_p)
+					mp.proj_nos.append(circulo_p)
+				for i in mp.proj_nos.size():
+					var no_p: Polygon2D = mp.proj_nos[i]
+					if i < projs2.size():
+						no_p.visible = true
+						no_p.position = Vector2(float(projs2[i][0]), float(projs2[i][1]))
+						no_p.scale = Vector2.ONE * float(projs2[i][2]) / 16.0
+						no_p.color = Color.html(String(projs2[i][3]))
+					else:
+						no_p.visible = false
+			atualizar_hud(delta)
+			return
+	else:
+		controlar(lutadores[0], lutadores[1], entrada_jogador(), delta)
+		controlar_ia(lutadores[1], lutadores[0], delta)
 	for i in 2:
 		assist_t[i] -= delta
 		if assist_t[i] <= 0:
@@ -1546,7 +1747,7 @@ func atualizar_hud(delta := 0.0) -> void:
 		Color(1, 0.4, 0.35) if tempo_luta <= 10.0 and int(tempo_global * 4.0) % 2 == 0 else Color(1, 0.9, 0.5))
 	for i in 2:
 		var rot: Label = hud.combo0 if i == 0 else hud.combo1
-		if combo[i] >= 2:
+		if combo[i] >= 3:
 			rot.text = "%d HITS!" % combo[i]
 			if combo[i] != combo_mostrado[i]:
 				combo_mostrado[i] = combo[i]
@@ -1560,8 +1761,10 @@ func atualizar_hud(delta := 0.0) -> void:
 	if botoes_ui.has("ult") and is_instance_valid(botoes_ui.ult):
 		var cheio: bool = lutadores[0].mana >= 100
 		botoes_ui.ult.modulate = Color(1.35, 1.2, 0.8) if cheio and int(tempo_global * 6.0) % 2 == 0 else Color.WHITE
-	if botoes_ui.has("tag") and is_instance_valid(botoes_ui.tag):
-		botoes_ui.tag.modulate.a = 1.0 if not bancos[0].is_empty() else 0.35
+	var alfa_controles := 1.0 if estado_luta == "luta" else 0.18
+	for chave in botoes_ui:
+		if is_instance_valid(botoes_ui[chave]):
+			botoes_ui[chave].modulate.a = alfa_controles
 
 # ---------- controle do lutador ----------
 func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void:
@@ -1578,9 +1781,14 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 	if l.defendendo:
 		var pulso := 1.0 + sin(tempo_global * 10.0) * 0.04
 		l.escudo.scale = Vector2.ONE * pulso * l.escala
+	if dev_mana and l.eh_jogador:
+		l.mana = 100.0
 	l.carregando = bool(ent.get("carregar", false)) and no_chao and not l.defendendo and l.hurt_t <= 0
 	l.aura.emitting = l.carregando
 	l.anel_aura.visible = l.carregando
+	l.circulo.visible = l.carregando
+	if l.carregando:
+		l.circulo.rotation += delta * 2.6
 	if l.carregando:
 		l.mana = minf(100, l.mana + delta * 26)
 		l.anel_aura.scale = Vector2.ONE * l.escala * (1.0 + sin(tempo_global * 14.0) * 0.16)
@@ -1588,7 +1796,7 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 		if rng.randf() < delta * 9.0:
 			poeira_chao(l.position, 2)
 		if rng.randf() < delta * 2.0:
-			tocar("carregar", 0.35)
+			tocar("carga_crescente", 0.3)
 	elif not bool(ent.get("rajada", false)):
 		l.mana = minf(100, l.mana + delta * 3.2)
 	var mov := 0
@@ -1723,6 +1931,10 @@ func atualizar_fantasmas(delta: float) -> void:
 			fantasmas.remove_at(i)
 			continue
 		f.no.modulate.a = 0.5 * clampf(f.vida / f.vida_max, 0.0, 1.0)
+		if f.no.has_meta("cresce"):
+			var prog: float = 1.0 - clampf(f.vida / f.vida_max, 0.0, 1.0)
+			f.no.scale = Vector2.ONE * lerpf(1.0, float(f.no.get_meta("cresce")), prog)
+			f.no.modulate.a = 0.9 * (1.0 - prog)
 
 func acao_borda(l: Lutador, ent: Dictionary, chave: String, fn: Callable) -> void:
 	var agora := bool(ent.get(chave, false))
@@ -1744,6 +1956,7 @@ func dash(l: Lutador, alvo: Lutador) -> void:
 	l.dir = l.dash_dir
 	l.set_pose(7)
 	l.pose_t = 0.24
+	linhas_velocidade(l.position, l.dash_dir, l.cor)
 	tocar("dash", 0.7)
 
 func atacar(l: Lutador, alvo: Lutador, pesado: bool) -> void:
@@ -1757,6 +1970,7 @@ func atacar(l: Lutador, alvo: Lutador, pesado: bool) -> void:
 		l.set_pose(8 + l.combo_idx % 3)
 		l.combo_idx += 1
 	l.pose_t = 0.24 if pesado else 0.2
+	particulas(l.position + Vector2(l.dir * 105, -165), l.cor.lightened(0.35), 7, 210)
 	tocar("grito", 0.45)
 	var dist := absf(alvo.position.x - l.position.x)
 	var alcance := 195.0 if pesado else 172.0
@@ -1795,7 +2009,9 @@ func especial(l: Lutador, alvo: Lutador, idx: int) -> void:
 	l.dir = 1 if alvo.position.x >= l.position.x else -1
 	var nome_feitico: String = Dados.LUTADORES[l.id][8 + idx]
 	anunciar(nome_feitico + "!", l.cor.lightened(0.35))
+	falar(l, "especial")
 	tocar("feitico" if idx == 0 else "feitico_pesado")
+	anel_choque(l.position + Vector2(l.dir * 92, -150 * l.escala), l.cor, 90.0)
 	lancar_projetil(l, alvo, l.magia * (0.85 if idx == 0 else 1.25), 780.0, 19.0, l.cor, nome_feitico)
 
 func ultimate(l: Lutador, alvo: Lutador) -> void:
@@ -1807,6 +2023,9 @@ func ultimate(l: Lutador, alvo: Lutador) -> void:
 	estado_luta = "ult"
 	ult_t = 1.25
 	ult_pendente = {"atacante": l, "alvo": alvo}
+	falar(l, "ultimate", Dados.LUTADORES[l.id][10] + "!")
+	l.circulo.visible = true
+	tocar("circulo_magico", 0.8)
 	tocar("ultimate")
 	shake = 8
 	var camada := Control.new()
@@ -1842,6 +2061,11 @@ func executar_ultimate() -> void:
 	if not is_instance_valid(l) or not is_instance_valid(alvo):
 		return
 	shake = 16
+	l.circulo.visible = false
+	tocar("explosao")
+	tocar("vfx_feixe", 0.9)
+	anel_choque(l.position + Vector2(0, -140), l.cor, 260.0)
+	linhas_velocidade(l.position, l.dir, l.cor)
 	l.set_pose(13)
 	l.pose_t = 0.45
 	# feixe grosso + projétil gigante
@@ -1940,6 +2164,10 @@ func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float
 		return
 	if cfg_luta.modo == "treino" and alvo.lado == 1:
 		dano = minf(dano, maxf(0.0, alvo.hp - 1.0))
+	if dev_dano and atacante.eh_jogador:
+		dano *= 5.0
+	if dev_deus and alvo.eh_jogador:
+		dano = 0.0
 	var defendido := alvo.defendendo
 	if defendido:
 		dano *= 0.18
@@ -1947,6 +2175,9 @@ func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float
 		particulas(alvo.position + Vector2(0, -135), Color(0.6, 0.9, 1), 16, 240)
 		impacto_visual(alvo.position + Vector2(-atacante.dir * 70, -140), Color(0.6, 0.9, 1), 40.0)
 	else:
+		if forte:
+			falar(alvo, "dor")
+			anel_choque(alvo.position + Vector2(0, -140), atacante.cor, 130.0)
 		tocar("impacto", 0.9 if forte else 0.75)
 		impacto_visual(alvo.position + Vector2(0, -140 * alvo.escala), atacante.cor, 62.0 if forte else 38.0)
 	alvo.hp = maxf(0, alvo.hp - dano)
@@ -2162,6 +2393,9 @@ func ko(perdedor: Lutador, atacante: Lutador) -> void:
 	hitstop_t = 0.55
 	anunciar("💥 K.O.! 💥", Color(1, 0.45, 0.35), true)
 	flash_tela(Color.WHITE, 0.75)
+	falar(perdedor, "derrota")
+	anel_choque(perdedor.position + Vector2(0, -140), Color(1, 0.85, 0.4), 320.0)
+	tocar("explosao", 0.9)
 	tocar("ko")
 	shake = 17
 	impacto_visual(perdedor.position + Vector2(0, -140), Color(1, 0.8, 0.4), 95.0)
@@ -2211,7 +2445,7 @@ func atualizar_ko(delta: float, delta_real: float) -> void:
 		ajustar_sombra(vencedor)
 		if ko_t < 2.35 and not vencedor.get_meta("frase_vitoria", false):
 			vencedor.set_meta("frase_vitoria", true)
-			balao(vencedor, frase(vencedor.id, 1))
+			falar(vencedor, "vitoria", frase(vencedor.id, 1))
 			tocar("vitoria", 0.55)
 
 func apos_ko() -> void:
@@ -2257,6 +2491,9 @@ func fim_por_tempo() -> void:
 func fim_da_luta(vencedor_lado: int) -> void:
 	estado_luta = "fim"
 	Engine.time_scale = 1.0
+	if cfg_luta.modo in ["torneio_mp", "mp_net"]:
+		_mp_reportar_fim(vencedor_lado)
+		return
 	var venceu := vencedor_lado == 0
 	vencedor_id = lutadores[vencedor_lado].id if lutadores.size() > vencedor_lado else ""
 	resultado_moedas = 0
@@ -2400,3 +2637,588 @@ func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 		"esp2": ent.esp2 = true
 		"ult": ent.ult = true
 	controlar(l, alvo, ent, delta)
+
+# ---------- painel do desenvolvedor (só Jadsom) ----------
+func abrir_login_dev() -> void:
+	if dev_ativo:
+		mostrar_painel_dev()
+		return
+	var camada := Control.new()
+	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	raiz_ui.add_child(camada)
+	var veu := ColorRect.new()
+	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veu.color = Color(0.01, 0.01, 0.05, 0.78)
+	camada.add_child(veu)
+	var p := Panel.new()
+	p.position = Vector2(440, 210)
+	p.size = Vector2(400, 300)
+	p.add_theme_stylebox_override("panel", estilo_caixa(Color(0.07, 0.06, 0.18, 0.98), 20, Color(0.95, 0.78, 0.38), 3))
+	camada.add_child(p)
+	rotulo("🔐 DESENVOLVEDOR", 32, Color(1, 0.85, 0.4), Vector2(440, 238), camada, 400)
+	var campo := LineEdit.new()
+	campo.secret = true
+	campo.placeholder_text = "Senha do desenvolvedor"
+	campo.position = Vector2(490, 310)
+	campo.size = Vector2(300, 54)
+	campo.add_theme_font_size_override("font_size", 24)
+	camada.add_child(campo)
+	var erro := rotulo("", 20, Color(1, 0.5, 0.45), Vector2(440, 372), camada, 400)
+	var entrar := Button.new()
+	entrar.text = "Entrar"
+	entrar.position = Vector2(540, 415)
+	entrar.size = Vector2(200, 58)
+	entrar.add_theme_font_size_override("font_size", 26)
+	entrar.add_theme_stylebox_override("normal", estilo_caixa(Color(0.55, 0.38, 0.08, 0.98), 14))
+	entrar.pressed.connect(func() -> void:
+		if campo.text == SENHA_DEV:
+			dev_ativo = true
+			camada.queue_free()
+			tocar("vitoria", 0.6)
+			mostrar_painel_dev()
+		else:
+			erro.text = "Senha incorreta."
+			tocar("impacto", 0.7))
+	camada.add_child(entrar)
+	var fechar := Button.new()
+	fechar.text = "✕"
+	fechar.position = Vector2(792, 222)
+	fechar.size = Vector2(42, 42)
+	fechar.pressed.connect(func() -> void: camada.queue_free())
+	camada.add_child(fechar)
+	campo.grab_focus()
+
+func _dev_botao(camada: Control, texto: String, pos: Vector2, acao: Callable, ativo := false) -> void:
+	var b := Button.new()
+	b.text = ("✅ " if ativo else "") + texto
+	b.position = pos
+	b.size = Vector2(300, 52)
+	b.add_theme_font_size_override("font_size", 21)
+	b.add_theme_color_override("font_color", Color(1, 0.97, 0.9))
+	var cor := Color(0.16, 0.42, 0.2, 0.97) if ativo else Color(0.18, 0.14, 0.42, 0.97)
+	b.add_theme_stylebox_override("normal", estilo_caixa(cor, 13))
+	b.add_theme_stylebox_override("hover", estilo_caixa(cor.lightened(0.2), 13))
+	b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.35), 13))
+	b.pressed.connect(func() -> void:
+		tocar("clique", 0.7)
+		acao.call())
+	camada.add_child(b)
+
+func mostrar_painel_dev() -> void:
+	var camada := Control.new()
+	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	raiz_ui.add_child(camada)
+	var veu := ColorRect.new()
+	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veu.color = Color(0.01, 0.01, 0.05, 0.72)
+	camada.add_child(veu)
+	var p := Panel.new()
+	p.position = Vector2(140, 55)
+	p.size = Vector2(1000, 610)
+	p.add_theme_stylebox_override("panel", estilo_caixa(Color(0.07, 0.06, 0.18, 0.98), 22, Color(0.95, 0.78, 0.38), 3))
+	camada.add_child(p)
+	rotulo("🛠️ PAINEL DO DESENVOLVEDOR — só para você, Jadsom", 34, Color(1, 0.85, 0.4), Vector2(140, 78), camada, 1000)
+	var x1 := 185.0
+	var x2 := 505.0
+	var x3 := 825.0
+	_dev_botao(camada, "🔓 Desbloquear todos", Vector2(x1, 140), func() -> void:
+		save.desbloqueados = Dados.ORDEM.duplicate()
+		salvar()
+		tocar("moeda"))
+	_dev_botao(camada, "🪙 +10.000 moedas", Vector2(x1, 205), func() -> void:
+		save.moedas = int(save.moedas) + 10000
+		salvar()
+		tocar("moeda"))
+	_dev_botao(camada, "🗑 Zerar save", Vector2(x1, 270), func() -> void:
+		save = {"moedas": 500, "desbloqueados": ["harry", "ron"], "historia": 0,
+			"musica": 0.7, "sfx": 0.9, "vozes": 0.9, "dificuldade": 1, "vitorias": 0, "nome_mp": "Bruxo"}
+		salvar()
+		camada.queue_free()
+		mostrar_menu())
+	_dev_botao(camada, "👑 Modo deus", Vector2(x1, 335), func() -> void:
+		dev_deus = not dev_deus
+		camada.queue_free()
+		mostrar_painel_dev(), dev_deus)
+	_dev_botao(camada, "🔋 Mana infinita", Vector2(x1, 400), func() -> void:
+		dev_mana = not dev_mana
+		camada.queue_free()
+		mostrar_painel_dev(), dev_mana)
+	_dev_botao(camada, "💥 Dano x5", Vector2(x1, 465), func() -> void:
+		dev_dano = not dev_dano
+		camada.queue_free()
+		mostrar_painel_dev(), dev_dano)
+	_dev_botao(camada, "🎭 Qualquer personagem/cenário", Vector2(x2, 140), func() -> void:
+		dev_liberado = not dev_liberado
+		camada.queue_free()
+		mostrar_painel_dev(), dev_liberado)
+	_dev_botao(camada, "⏩ Velocidade: %sx" % str(dev_velocidade), Vector2(x2, 205), func() -> void:
+		var opcoes := [0.5, 1.0, 1.5, 2.0]
+		dev_velocidade = opcoes[(opcoes.find(dev_velocidade) + 1) % opcoes.size()]
+		Engine.time_scale = dev_velocidade
+		camada.queue_free()
+		mostrar_painel_dev())
+	_dev_botao(camada, "📊 Mostrar FPS", Vector2(x2, 270), func() -> void:
+		dev_fps = not dev_fps
+		camada.queue_free()
+		mostrar_painel_dev(), dev_fps)
+	_dev_botao(camada, "✨ Testar VFX", Vector2(x2, 335), func() -> void:
+		anel_choque(Vector2(640, 360), Color(1, 0.85, 0.4), 340.0)
+		particulas(Vector2(640, 360), Color(0.7, 0.5, 1), 60, 420)
+		flash_tela(Color(0.8, 0.7, 1), 0.35)
+		tocar("explosao"))
+	_dev_botao(camada, "🔊 Testar sons", Vector2(x2, 400), func() -> void:
+		tocar("sino_torneio")
+		tocar("circulo_magico", 0.8)
+		tocar("vfx_feixe", 0.8))
+	_dev_botao(camada, "🗣 Testar falas", Vector2(x2, 465), func() -> void:
+		falar_id("voldemort", "ultimate")
+		falar_id("harry", "especial"))
+	rotulo("📖 Pular para capítulo:", 23, Color.WHITE, Vector2(x3, 140), camada, 300)
+	for i in 6:
+		var cap := i
+		_dev_botao(camada, "Capítulo %d" % (cap + 1), Vector2(x3, 182 + cap * 62), func() -> void:
+			camada.queue_free()
+			iniciar_capitulo(cap))
+	var fechar := Button.new()
+	fechar.text = "✕ Fechar"
+	fechar.position = Vector2(545, 585)
+	fechar.size = Vector2(190, 56)
+	fechar.add_theme_font_size_override("font_size", 24)
+	fechar.add_theme_stylebox_override("normal", estilo_caixa(Color(0.5, 0.16, 0.14, 0.97), 14))
+	fechar.pressed.connect(func() -> void:
+		camada.queue_free()
+		if tela == "menu":
+			mostrar_menu())
+	camada.add_child(fechar)
+
+# ---------- torneio multiplayer (ENet) ----------
+func _mp_meu_id() -> int:
+	return multiplayer.get_unique_id() if mp.ativo else 1
+
+func mostrar_mp(status := "") -> void:
+	limpar()
+	tela = "mp"
+	fundo_tela("ministerio", 0.3)
+	rotulo("🌐 TORNEIO MULTIPLAYER", 44, Color(1, 0.85, 0.4), Vector2(240, 24), null, 800)
+	rotulo("Crie uma sala ou entre pelo IP do anfitrião (mesma Wi-Fi).", 22, Color.WHITE, Vector2(240, 82), null, 800)
+	painel(Rect2(330, 130, 620, 470))
+	rotulo("Seu nome:", 24, Color.WHITE, Vector2(380, 160))
+	var campo_nome := LineEdit.new()
+	campo_nome.text = String(save.get("nome_mp", "Bruxo"))
+	campo_nome.position = Vector2(520, 152)
+	campo_nome.size = Vector2(340, 50)
+	campo_nome.max_length = 16
+	campo_nome.add_theme_font_size_override("font_size", 26)
+	raiz_ui.add_child(campo_nome)
+	rotulo("Personagem:", 24, Color.WHITE, Vector2(380, 232))
+	retrato_emoldurado(String(mp.personagem), Vector2(560, 222), 92)
+	rotulo(Dados.LUTADORES[String(mp.personagem)][0], 24, Color(1, 0.9, 0.55), Vector2(380, 322), null, 520)
+	botao("◀", Rect2(480, 238, 58, 58), func() -> void:
+		_mp_ciclar_personagem(-1, campo_nome.text), Color(0.18, 0.14, 0.42, 0.97), 28)
+	botao("▶", Rect2(742, 238, 58, 58), func() -> void:
+		_mp_ciclar_personagem(1, campo_nome.text), Color(0.18, 0.14, 0.42, 0.97), 28)
+	for i in 2:
+		var tam := 4 if i == 0 else 8
+		var cor := Color(0.62, 0.4, 0.1, 0.97) if int(mp.tamanho) == tam else Color(0.18, 0.14, 0.42, 0.97)
+		botao("%d vagas" % tam, Rect2(470 + i * 180, 372, 160, 52), func() -> void:
+			mp.tamanho = tam
+			mostrar_mp(status), cor, 24)
+	botao("🏠 CRIAR SALA", Rect2(380, 442, 250, 66), func() -> void:
+		_mp_salvar_identidade(campo_nome.text)
+		criar_sala_mp(), Color(0.16, 0.45, 0.24, 0.97), 25)
+	var campo_ip := LineEdit.new()
+	campo_ip.text = String(mp.ip)
+	campo_ip.placeholder_text = "IP do anfitrião"
+	campo_ip.position = Vector2(650, 442)
+	campo_ip.size = Vector2(210, 66)
+	campo_ip.add_theme_font_size_override("font_size", 24)
+	raiz_ui.add_child(campo_ip)
+	botao("➡ ENTRAR", Rect2(650, 522, 210, 60), func() -> void:
+		_mp_salvar_identidade(campo_nome.text)
+		entrar_sala_mp(campo_ip.text.strip_edges()), Color(0.14, 0.34, 0.55, 0.97), 25)
+	if status != "":
+		rotulo(status, 22, Color(1, 0.75, 0.5), Vector2(240, 612), null, 800)
+	botao("⬅ Menu", Rect2(40, 620, 200, 62), func() -> void: mostrar_menu())
+
+func _mp_salvar_identidade(nome: String) -> void:
+	mp.nome = nome.strip_edges() if nome.strip_edges() != "" else "Bruxo"
+	save.nome_mp = mp.nome
+	salvar()
+
+func _mp_ciclar_personagem(passo: int, nome: String) -> void:
+	_mp_salvar_identidade(nome)
+	var pool: Array = []
+	for id in Dados.ORDEM:
+		if desbloqueado(id):
+			pool.append(id)
+	var idx := pool.find(String(mp.personagem))
+	mp.personagem = pool[(idx + passo + pool.size()) % pool.size()]
+	mostrar_mp()
+
+func criar_sala_mp() -> void:
+	var peer := ENetMultiplayerPeer.new()
+	var erro := peer.create_server(7777, 7)
+	if erro != OK:
+		mostrar_mp("Não foi possível criar a sala (porta 7777 ocupada?).")
+		return
+	multiplayer.multiplayer_peer = peer
+	mp.ativo = true
+	mp.host = true
+	mp.jogadores = {"1": {"nome": mp.nome, "personagem": mp.personagem}}
+	mp.chave = []
+	mp.chat = ["🏠 Sala criada! Passe seu IP para os amigos entrarem."]
+	tocar("sino_torneio")
+	mostrar_lobby_mp()
+
+func entrar_sala_mp(ip: String) -> void:
+	if ip == "":
+		mostrar_mp("Digite o IP do anfitrião.")
+		return
+	mp.ip = ip
+	var peer := ENetMultiplayerPeer.new()
+	var erro := peer.create_client(ip, 7777)
+	if erro != OK:
+		mostrar_mp("IP inválido.")
+		return
+	multiplayer.multiplayer_peer = peer
+	mp.ativo = true
+	mp.host = false
+	mp.jogadores = {}
+	mp.chave = []
+	mp.chat = ["Conectando em %s..." % ip]
+	mostrar_lobby_mp()
+
+func sair_mp() -> void:
+	multiplayer.multiplayer_peer = null
+	mp.ativo = false
+	mp.host = false
+	mp.luta_net = false
+	mostrar_menu()
+
+func _mp_conectado() -> void:
+	registrar_mp.rpc_id(1, String(mp.nome), String(mp.personagem))
+
+func _mp_falhou() -> void:
+	mp.ativo = false
+	multiplayer.multiplayer_peer = null
+	mostrar_mp("Não conectou. Confira o IP e se estão na mesma Wi-Fi.")
+
+func _mp_peer_conectado(_id: int) -> void:
+	pass
+
+func _mp_peer_desconectado(id: int) -> void:
+	if mp.host:
+		mp.jogadores.erase(str(id))
+		mp.chat.append("Um jogador saiu da sala.")
+		_mp_sincronizar()
+	elif id == 1:
+		mp.ativo = false
+		mostrar_mp("O anfitrião encerrou a sala.")
+
+@rpc("any_peer", "reliable")
+func registrar_mp(nome: String, personagem: String) -> void:
+	if not mp.host:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	mp.jogadores[str(id)] = {"nome": nome, "personagem": personagem}
+	mp.chat.append("✨ %s entrou na sala!" % nome)
+	tocar("moeda", 0.7)
+	_mp_sincronizar()
+
+@rpc("authority", "reliable")
+func sincronizar_mp(jogadores: Dictionary, chave: Array, tamanho: int, chat: Array) -> void:
+	mp.jogadores = jogadores
+	mp.chave = chave
+	mp.tamanho = tamanho
+	mp.chat = chat
+	if tela in ["mp", "lobby", "chave"]:
+		if chave.is_empty():
+			mostrar_lobby_mp()
+		else:
+			mostrar_chave_mp()
+
+func _mp_sincronizar() -> void:
+	if mp.host:
+		sincronizar_mp.rpc(mp.jogadores, mp.chave, int(mp.tamanho), mp.chat)
+		if tela in ["lobby", "chave"]:
+			if mp.chave.is_empty():
+				mostrar_lobby_mp()
+			else:
+				mostrar_chave_mp()
+
+@rpc("any_peer", "reliable")
+func enviar_chat_mp(texto: String) -> void:
+	if not mp.host:
+		return
+	var id := str(multiplayer.get_remote_sender_id())
+	var nome := String(mp.jogadores.get(id, {}).get("nome", "Bruxo"))
+	mp.chat.append("%s: %s" % [nome, texto.left(80)])
+	if mp.chat.size() > 30:
+		mp.chat.pop_front()
+	_mp_sincronizar()
+
+func _mp_mandar_chat(texto: String) -> void:
+	if texto.strip_edges() == "":
+		return
+	if mp.host:
+		mp.chat.append("%s: %s" % [mp.nome, texto.left(80)])
+		_mp_sincronizar()
+	else:
+		enviar_chat_mp.rpc_id(1, texto)
+
+func mostrar_lobby_mp() -> void:
+	limpar()
+	tela = "lobby"
+	fundo_tela("salao", 0.35)
+	rotulo("🏰 LOBBY DO TORNEIO", 42, Color(1, 0.85, 0.4), Vector2(240, 20), null, 800)
+	if mp.host:
+		rotulo("Você é o anfitrião • porta 7777 • passe seu IP da Wi-Fi", 21, Color(0.9, 0.95, 1), Vector2(240, 72), null, 800)
+	painel(Rect2(40, 115, 560, 430))
+	rotulo("Jogadores (%d/%d):" % [mp.jogadores.size(), int(mp.tamanho)], 26, Color(1, 0.9, 0.55), Vector2(70, 132))
+	var y := 178.0
+	for id in mp.jogadores:
+		var j: Dictionary = mp.jogadores[id]
+		retrato_emoldurado(String(j.personagem), Vector2(70, y), 54)
+		rotulo("%s%s" % [String(j.nome), " 👑" if id == "1" else ""], 25, Color.WHITE, Vector2(140, y + 4))
+		rotulo(Dados.LUTADORES[String(j.personagem)][0], 20, Color(0.85, 0.88, 1), Vector2(140, y + 34))
+		y += 66.0
+		if y > 500.0:
+			break
+	painel(Rect2(640, 115, 600, 430))
+	rotulo("💬 Chat", 26, Color(1, 0.9, 0.55), Vector2(670, 132))
+	var ultimas: Array = mp.chat.slice(maxi(0, mp.chat.size() - 8))
+	for i in ultimas.size():
+		rotulo(String(ultimas[i]), 20, Color.WHITE, Vector2(670, 172 + i * 34), null, 550)
+	var campo := LineEdit.new()
+	campo.placeholder_text = "Mensagem..."
+	campo.position = Vector2(670, 452)
+	campo.size = Vector2(400, 52)
+	campo.max_length = 80
+	campo.add_theme_font_size_override("font_size", 22)
+	raiz_ui.add_child(campo)
+	botao("Enviar", Rect2(1082, 452, 130, 52), func() -> void: _mp_mandar_chat(campo.text), Color(0.18, 0.14, 0.42, 0.97), 22)
+	var rapidas := ["Boa sorte! 🍀", "Que vença o melhor! ⚔️", "Estou pronto! 🔥"]
+	for i in rapidas.size():
+		var msg: String = rapidas[i]
+		botao(msg, Rect2(670 + i * 190, 560, 180, 48), func() -> void: _mp_mandar_chat(msg), Color(0.14, 0.3, 0.34, 0.95), 17)
+	if mp.host:
+		botao("🏆 INICIAR TORNEIO", Rect2(120, 560, 400, 70), func() -> void: iniciar_torneio_mp(), Color(0.62, 0.4, 0.08, 0.98), 28)
+	else:
+		rotulo("Aguardando o anfitrião iniciar...", 24, Color(0.9, 0.92, 1), Vector2(120, 575))
+	botao("⬅ Sair", Rect2(40, 645, 170, 56), func() -> void: sair_mp())
+
+func iniciar_torneio_mp() -> void:
+	if not mp.host:
+		return
+	var entradas: Array = []
+	for id in mp.jogadores:
+		var j: Dictionary = mp.jogadores[id]
+		entradas.append({"nome": j.nome, "personagem": j.personagem, "peer": int(id)})
+	var nomes_ia := ["IA Luna", "IA Draco", "IA Snape", "IA Ginny", "IA Neville", "IA Bellatrix", "IA Cedric"]
+	var n_ia := 0
+	while entradas.size() < int(mp.tamanho):
+		entradas.append({"nome": nomes_ia[n_ia % nomes_ia.size()],
+			"personagem": oponente_aleatorio([]), "peer": 0})
+		n_ia += 1
+	entradas.shuffle()
+	var rodada: Array = []
+	for i in range(0, entradas.size(), 2):
+		rodada.append({"a": entradas[i], "b": entradas[i + 1], "vencedor": "", "vencedor_peer": 0, "vencedor_personagem": ""})
+	mp.chave = [rodada]
+	mp.chat.append("🏆 O torneio começou! Boa sorte a todos!")
+	tocar("sino_torneio")
+	tocar("torcida", 0.7)
+	_mp_sincronizar()
+	_processar_chave_mp()
+
+func mostrar_chave_mp() -> void:
+	limpar()
+	tela = "chave"
+	fundo_tela("quadribol", 0.35)
+	rotulo("🏆 CHAVE DO TORNEIO", 42, Color(1, 0.85, 0.4), Vector2(240, 18), null, 800)
+	var nomes_rodada := ["Primeira fase", "Semifinal", "FINAL"]
+	for r in mp.chave.size():
+		var x: float = 60.0 + float(r) * 420.0
+		rotulo(nomes_rodada[mini(r, 2)] if mp.chave.size() > 1 or r > 0 else "Semifinal", 26, Color(1, 0.9, 0.55), Vector2(x, 82), null, 380)
+		var rodada: Array = mp.chave[r]
+		for i in rodada.size():
+			var m: Dictionary = rodada[i]
+			var y := 128.0 + i * 118.0
+			painel(Rect2(x, y, 380, 104), Color(0.08, 0.06, 0.2, 0.92))
+			for lado in 2:
+				var e: Dictionary = m.a if lado == 0 else m.b
+				retrato_emoldurado(String(e.personagem), Vector2(x + 12, y + 8 + lado * 50), 42)
+				var venceu: bool = String(m.vencedor) == String(e.nome) and String(m.vencedor) != ""
+				rotulo(("%s %s" % ["👑" if venceu else "•", String(e.nome)]), 22,
+					Color(0.55, 1, 0.6) if venceu else Color.WHITE, Vector2(x + 66, y + 12 + lado * 50))
+	var campeao := _mp_campeao()
+	if campeao != "":
+		rotulo("👑 CAMPEÃO: %s 👑" % campeao, 44, Color(1, 0.88, 0.4), Vector2(190, 600), null, 900)
+		if mp.host:
+			botao("🔁 Novo torneio", Rect2(490, 655, 300, 56), func() -> void:
+				mp.chave = []
+				_mp_sincronizar(), Color(0.62, 0.4, 0.08, 0.98), 24)
+	else:
+		rotulo("Aguardando a próxima luta...", 23, Color(0.92, 0.94, 1), Vector2(340, 640), null, 600)
+	botao("⬅ Sair", Rect2(40, 645, 170, 56), func() -> void: sair_mp())
+
+func _mp_campeao() -> String:
+	if mp.chave.is_empty():
+		return ""
+	var ultima: Array = mp.chave[mp.chave.size() - 1]
+	if ultima.size() == 1 and String(ultima[0].vencedor) != "":
+		return String(ultima[0].vencedor)
+	return ""
+
+func _mp_partida_atual() -> Dictionary:
+	for r in mp.chave.size():
+		var rodada: Array = mp.chave[r]
+		for i in rodada.size():
+			if String(rodada[i].vencedor) == "":
+				return {"rodada": r, "indice": i, "partida": rodada[i]}
+	return {}
+
+func _processar_chave_mp() -> void:
+	if not mp.host or _mp_campeao() != "":
+		return
+	var atual := _mp_partida_atual()
+	if atual.is_empty():
+		# rodada completa: monta a próxima
+		var ultima: Array = mp.chave[mp.chave.size() - 1]
+		if ultima.size() <= 1:
+			return
+		var proxima: Array = []
+		for i in range(0, ultima.size(), 2):
+			proxima.append({
+				"a": {"nome": ultima[i].vencedor, "personagem": ultima[i].vencedor_personagem, "peer": ultima[i].vencedor_peer},
+				"b": {"nome": ultima[i + 1].vencedor, "personagem": ultima[i + 1].vencedor_personagem, "peer": ultima[i + 1].vencedor_peer},
+				"vencedor": "", "vencedor_peer": 0, "vencedor_personagem": ""})
+		mp.chave.append(proxima)
+		mp.chat.append("🏆 Nova fase do torneio!")
+		tocar("sino_torneio")
+		_mp_sincronizar()
+		atual = _mp_partida_atual()
+	var m: Dictionary = atual.partida
+	var a: Dictionary = m.a
+	var b: Dictionary = m.b
+	mp.chat.append("⚔️ %s × %s" % [String(a.nome), String(b.nome)])
+	_mp_sincronizar()
+	await get_tree().create_timer(1.6).timeout
+	if not mp.ativo:
+		return
+	if int(a.peer) > 0 and int(b.peer) > 0:
+		# humano × humano: netplay host-autoritativo
+		var cenario: String = Dados.CENARIOS.keys()[rng.randi() % Dados.CENARIOS.size()]
+		iniciar_luta_net_mp.rpc(String(a.personagem), String(b.personagem), cenario, int(a.peer), int(b.peer))
+		_iniciar_luta_net(String(a.personagem), String(b.personagem), cenario, int(a.peer), int(b.peer))
+	elif int(a.peer) > 0 or int(b.peer) > 0:
+		var humano: Dictionary = a if int(a.peer) > 0 else b
+		var ia: Dictionary = b if int(a.peer) > 0 else a
+		if int(humano.peer) == 1:
+			_iniciar_luta_mp_ia(String(humano.personagem), String(ia.personagem), String(ia.nome))
+		else:
+			iniciar_luta_ia_mp.rpc_id(int(humano.peer), String(humano.personagem), String(ia.personagem), String(ia.nome))
+			mostrar_chave_mp()
+	else:
+		var vencedor: Dictionary = a if rng.randf() < 0.5 else b
+		_registrar_vencedor_mp(String(vencedor.nome), 0, String(vencedor.personagem))
+
+@rpc("authority", "reliable")
+func iniciar_luta_ia_mp(personagem: String, oponente: String, nome_oponente: String) -> void:
+	_iniciar_luta_mp_ia(personagem, oponente, nome_oponente)
+
+func _iniciar_luta_mp_ia(personagem: String, oponente: String, nome_oponente: String) -> void:
+	cfg_luta = {"modo": "torneio_mp", "cenario": Dados.CENARIOS.keys()[rng.randi() % Dados.CENARIOS.size()],
+		"time": [personagem], "inimigos": [oponente], "dificuldade": 1,
+		"vitorias_seq": 0, "rodada": 0, "nome_oponente": nome_oponente}
+	tocar("sino_torneio")
+	tocar("torcida", 0.6)
+	iniciar_luta()
+
+@rpc("authority", "reliable")
+func iniciar_luta_net_mp(pa: String, pb: String, cenario: String, peer_a: int, peer_b: int) -> void:
+	_iniciar_luta_net(pa, pb, cenario, peer_a, peer_b)
+
+func _iniciar_luta_net(pa: String, pb: String, cenario: String, peer_a: int, peer_b: int) -> void:
+	# lado 0 = jogador A (simulado pelo host), lado 1 = jogador B
+	cfg_luta = {"modo": "mp_net", "cenario": cenario, "time": [pa], "inimigos": [pb],
+		"dificuldade": 1, "vitorias_seq": 0, "rodada": 0, "peer_a": peer_a, "peer_b": peer_b}
+	mp.luta_net = true
+	mp.oponente_peer = peer_b if _mp_meu_id() == peer_a else peer_a
+	mp.input_remoto = {}
+	tocar("sino_torneio")
+	tocar("torcida", 0.6)
+	iniciar_luta()
+
+@rpc("any_peer", "unreliable")
+func mp_input(ent: Dictionary) -> void:
+	if mp.host:
+		mp.input_remoto = ent
+
+@rpc("authority", "unreliable")
+func mp_snapshot(snap: Array) -> void:
+	mp["snap"] = snap
+
+@rpc("authority", "reliable")
+func mp_fim(vencedor_lado: int) -> void:
+	if mp.host:
+		return
+	mp.luta_net = false
+	estado_luta = "fim"
+	Engine.time_scale = 1.0
+	var meu_lado := 0 if int(cfg_luta.get("peer_a", 0)) == _mp_meu_id() else 1
+	var venceu := vencedor_lado == meu_lado
+	tocar("vitoria" if venceu else "ko", 0.8)
+	painel_resultado("🏆 VITÓRIA!" if venceu else "💀 DERROTA",
+		"Resultado enviado ao anfitrião do torneio.",
+		[["🏆 Ver chave", func() -> void: mostrar_chave_mp()]])
+
+@rpc("any_peer", "reliable")
+func resultado_mp(nome_vencedor: String, peer_vencedor: int, personagem_vencedor: String) -> void:
+	if mp.host:
+		_registrar_vencedor_mp(nome_vencedor, peer_vencedor, personagem_vencedor)
+
+func _registrar_vencedor_mp(nome: String, peer: int, personagem: String) -> void:
+	var atual := _mp_partida_atual()
+	if atual.is_empty():
+		return
+	var m: Dictionary = mp.chave[int(atual.rodada)][int(atual.indice)]
+	m.vencedor = nome
+	m.vencedor_peer = peer
+	m.vencedor_personagem = personagem
+	mp.chat.append("🏆 %s venceu a luta!" % nome)
+	tocar("torcida", 0.8)
+	_mp_sincronizar()
+	if _mp_campeao() != "":
+		tocar("sino_torneio")
+		tocar("vitoria")
+		return
+	await get_tree().create_timer(1.2).timeout
+	_processar_chave_mp()
+
+func _mp_reportar_fim(vencedor_lado: int) -> void:
+	# chamado por fim_da_luta nos modos de torneio multiplayer
+	if cfg_luta.modo == "torneio_mp":
+		var venceu := vencedor_lado == 0
+		var nome_v: String = String(mp.nome) if venceu else String(cfg_luta.get("nome_oponente", "IA"))
+		var peer_v: int = _mp_meu_id() if venceu else 0
+		var pers_v: String = String(cfg_luta.time[0]) if venceu else String(cfg_luta.inimigos[0])
+		if mp.host:
+			_registrar_vencedor_mp(nome_v, peer_v, pers_v)
+		else:
+			resultado_mp.rpc_id(1, nome_v, peer_v, pers_v)
+		painel_resultado("🏆 VITÓRIA!" if venceu else "💀 DERROTA",
+			"Resultado enviado ao anfitrião do torneio.",
+			[["🏆 Ver chave", func() -> void: mostrar_chave_mp()]])
+	elif cfg_luta.modo == "mp_net" and mp.host:
+		mp.luta_net = false
+		mp_fim.rpc(vencedor_lado)
+		var venceu_host := vencedor_lado == (0 if int(cfg_luta.get("peer_a", 1)) == 1 else 1)
+		var atual := _mp_partida_atual()
+		if not atual.is_empty():
+			var m: Dictionary = atual.partida
+			var e: Dictionary = m.a if venceu_host else m.b
+			_registrar_vencedor_mp(String(e.nome), int(e.peer), String(e.personagem))
+		painel_resultado("🏆 VITÓRIA!" if venceu_host else "💀 DERROTA",
+			"Resultado enviado ao anfitrião do torneio.",
+			[["🏆 Ver chave", func() -> void: mostrar_chave_mp()]])

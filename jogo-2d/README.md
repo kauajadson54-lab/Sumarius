@@ -1,4 +1,4 @@
-# Sumarius 2D — Lendas de Hogwarts (v3.1)
+# Sumarius 2D — Lendas de Hogwarts (v3.2)
 
 Jogo de **luta 2D** estilo *Z Legends 3* com personagens de Harry Potter batalháveis,
 feito em Godot 4.3 (OpenGL Compatibility) para Android.
@@ -87,3 +87,41 @@ Godot 4.3 → Project → Export → Android (preset em `export_presets.cfg`,
 coberto pelo `.gitignore`): package `com.jadsom.sumarius`, arm64-v8a,
 versão **3.1 (code 5)**. Para teste, exporte APK debug assinado com sua
 keystore de debug; nunca commite keystores.
+
+## Novidades da v3.2
+
+- **HUD limpo**: só os botões essenciais, menores e transparentes, só com
+  ícone. Esquerda: **◀ ▶** (toque duplo = dash) e **⬆** pulo. Direita:
+  **👊** ataque (segurar ou ⬆+👊 = sopro), **💥** pesado, **Z** especial
+  (segurar = rajada, ⬆+Z = especial 2), **Z⚡** ultimate, **🛡️** defesa,
+  **🔋** carregar mana. Trocar de personagem = tocar no ícone do banco no
+  topo. Barras mais finas, combo só aparece com 3+ hits e os botões
+  esmaecem durante entrada/cutscene/K.O.
+- **Pixel art de verdade**: sprites, retratos e cenários em grade de pixels
+  baixa ampliada com filtro *nearest* (sem borrão), paleta limitada e
+  contorno preto — visual pixelado nítido estilo Z Legends 3.
+- **Falas nos personagens**: cada lutador tem voz sintetizada própria
+  (grave/aguda conforme o personagem) na entrada, ao conjurar especial e
+  ultimate, ao apanhar forte, na vitória e na derrota, com balão/legenda.
+  Volume das vozes nas Configurações.
+- **VFX**: círculos mágicos girando ao carregar/ultimate, anéis de choque,
+  linhas de velocidade, rastro de varinha, explosão de luz no K.O. e sons
+  novos (sino de torneio, torcida, carga crescente, explosão, feixe).
+- **Painel do desenvolvedor** (só para o dono do jogo): segure o logo no
+  menu por 2 segundos ou toque no ⚙ discreto do canto e digite a senha
+  (constante `SENHA_DEV` em `scripts/main.gd`, troque pela sua). Tem
+  desbloquear todos, +10.000 moedas, zerar save, modo deus, mana infinita,
+  dano x5, qualquer personagem/cenário, velocidade do jogo, FPS, pular
+  capítulo da história e testar VFX/sons/falas.
+- **Torneio Multiplayer**: crie uma sala (você vira anfitrião, porta UDP
+  7777) ou entre pelo IP do anfitrião. Lobby com jogadores, personagem de
+  cada um e chat (texto + mensagens rápidas); chaveamento automático de
+  4 ou 8 vagas (completa com IA se faltar gente), resultados sincronizados
+  e **duelos humano × humano com netplay host-autoritativo** (o cliente
+  envia os comandos, o anfitrião simula e sincroniza posição/vida/mana/
+  poses/projéteis). Lutas humano × IA acontecem no aparelho do humano e o
+  resultado volta para a chave.
+  **Limites de rede:** pensado para a **mesma Wi-Fi**; pela internet é
+  preciso redirecionar a porta **UDP 7777** no roteador do anfitrião (ou
+  usar VPN). O netplay é simples (sem rollback): em rede lenta pode haver
+  atraso visual no cliente.
