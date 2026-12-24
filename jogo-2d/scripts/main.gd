@@ -1,5 +1,7 @@
 extends Node2D
-## Sumarius 2D v3.2 — luta estilo Z Legends 3 com personagens de Harry Potter.
+## Sumarius 2D v3.3 — luta estilo Z Legends 3 com personagens de Harry Potter.
+## v3.3: tela cheia adaptativa (aspect expand + largura dinâmica), botão ADMIN
+## visível no menu, lutadores menores/arena mais larga e VFX anime reforçados.
 ## Jogo de fã, não comercial e não oficial. Arte e sons originais por código.
 ## Spritesheet novo: 19 frames de 192x256 (0 idle, 1 idle2, 2-5 andar, 6 pulo,
 ## 7 dash, 8/9/10 combo, 11 pesado, 12 cast, 13 ultimate, 14 defesa, 15 hurt,
@@ -8,13 +10,19 @@ const Dados = preload("res://scripts/data.gd")
 const W := 1280.0
 const H := 720.0
 const CHAO := 605.0
-const ALTURA_LUTADOR := 315.0  # altura na tela p/ escala 1.0 (personagem grande)
+const ALTURA_LUTADOR := 250.0  # v3.3: ~35% da altura (proporção Z Legends 3)
 
 var save := {"moedas": 500, "desbloqueados": ["harry", "ron"], "historia": 0,
 	"musica": 0.7, "sfx": 0.9, "vozes": 0.9, "nome_mp": "Bruxo", "dificuldade": 1, "vitorias": 0}
 var tela := "menu"
 var ui: CanvasLayer
-var raiz_ui: Control
+var raiz_ui: Control          # tela real inteira (fundo, HUD ancorado nas bordas)
+var conteudo_ui: Control      # espaço de design 1280x720 centralizado na tela real
+var largura_tela := 1280.0    # largura real do viewport (expand: 1600 em 20:9)
+var altura_tela := 720.0
+var desloc_x := 0.0           # (largura_tela - W) / 2: centraliza design e mundo
+var fundo_menu_tex: TextureRect
+var fundo_menu_veu: ColorRect
 var mundo: Node2D
 var tex_cache := {}
 var musica_player: AudioStreamPlayer
@@ -229,6 +237,12 @@ func _ready() -> void:
 	raiz_ui.set_anchors_preset(Control.PRESET_FULL_RECT)
 	raiz_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(raiz_ui)
+	conteudo_ui = Control.new()
+	conteudo_ui.size = Vector2(W, H)
+	conteudo_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	raiz_ui.add_child(conteudo_ui)
+	get_tree().root.size_changed.connect(atualizar_largura_tela)
+	atualizar_largura_tela()
 	musica_player = AudioStreamPlayer.new()
 	add_child(musica_player)
 	for i in 12:
@@ -246,6 +260,63 @@ func _ready() -> void:
 	multiplayer.connected_to_server.connect(_mp_conectado)
 	multiplayer.connection_failed.connect(_mp_falhou)
 	mostrar_menu()
+
+# ---------- tela cheia / largura dinâmica ----------
+## Com stretch canvas_items + aspect expand, telas mais largas que 16:9
+## (19.5:9, 20:9...) têm viewport mais larga que 1280 (ex.: 1600x720).
+## O design continua em 1280x720: conteudo_ui e mundo são deslocados por
+## desloc_x (centralizados), o fundo cobre a tela real, o HUD de luta é
+## ancorado nas bordas reais e a arena usa a largura extra.
+func atualizar_largura_tela() -> void:
+	var vp := get_viewport_rect().size
+	largura_tela = maxf(W, vp.x)
+	altura_tela = maxf(H, vp.y)
+	desloc_x = (largura_tela - W) / 2.0
+	if conteudo_ui:
+		conteudo_ui.position = Vector2(desloc_x, 0)
+	if mundo:
+		mundo.position.x = desloc_x
+	if fps_rotulo:
+		fps_rotulo.position = Vector2(10, altura_tela - 34)
+	if fundo_menu_tex and is_instance_valid(fundo_menu_tex):
+		fundo_menu_tex.size = Vector2(largura_tela, altura_tela)
+	if fundo_menu_veu and is_instance_valid(fundo_menu_veu):
+		fundo_menu_veu.position = Vector2(0, H * 0.55)
+		fundo_menu_veu.size = Vector2(largura_tela, altura_tela - H * 0.55)
+	for camada in [fundo, fundo_mid, fundo_fg]:
+		if camada and is_instance_valid(camada) and camada.texture:
+			var t: Texture2D = camada.texture
+			var esc: float = maxf(largura_tela / float(t.get_width()),
+				altura_tela / float(t.get_height())) * float(camada.get_meta("folga", 1.1))
+			camada.scale = Vector2.ONE * esc
+	if hud.has("hp0"):
+		posicionar_hud()
+		atualizar_banco_hud()
+	posicionar_controles()
+
+func arena_min() -> float:
+	return 64.0 - desloc_x  # em coords do mundo (mundo já está deslocado)
+
+func arena_max() -> float:
+	return W + desloc_x - 64.0
+
+func entrada_x(lado: int) -> float:
+	# entrada mais afastada que na v3.2 (330/950), usando a arena larga
+	return arena_min() + 222.0 if lado == 0 else arena_max() - 222.0
+
+## Véu que cobre a tela REAL a partir de uma camada no espaço de design.
+func veu_largo(pai: Node, cor: Color) -> ColorRect:
+	var veu := ColorRect.new()
+	veu.position = Vector2(-desloc_x, 0)
+	veu.size = Vector2(largura_tela, altura_tela)
+	veu.color = cor
+	veu.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pai.add_child(veu)
+	return veu
+
+func trazer_conteudo_pra_frente() -> void:
+	if conteudo_ui and conteudo_ui.get_parent() == raiz_ui:
+		raiz_ui.move_child(conteudo_ui, -1)
 
 # ---------- utilidades ----------
 func tex(caminho: String) -> Texture2D:
@@ -311,15 +382,50 @@ func anel_choque(pos: Vector2, cor: Color, raio_max := 150.0) -> void:
 	fantasmas.append({"no": anel, "vida": 0.42, "vida_max": 0.42})
 
 func linhas_velocidade(pos: Vector2, dir: int, cor: Color) -> void:
-	for i in 7:
+	for i in 11:
 		var linha := Line2D.new()
-		var y := pos.y - 230.0 + i * 34.0
-		linha.points = PackedVector2Array([Vector2(pos.x - dir * 30, y), Vector2(pos.x - dir * rng.randf_range(150, 280), y)])
-		linha.width = 4.0
-		linha.default_color = Color(cor.r, cor.g, cor.b, 0.65)
+		var y := pos.y - 196.0 + i * 20.0 + rng.randf_range(-5.0, 5.0)
+		var comp := rng.randf_range(170.0, 340.0)
+		linha.points = PackedVector2Array([Vector2(pos.x - dir * 26, y),
+			Vector2(pos.x - dir * comp, y)])
+		linha.width = rng.randf_range(2.5, 5.5)
+		linha.default_color = Color(1, 1, 1, 0.75) if i % 3 == 0 else Color(cor.r, cor.g, cor.b, 0.65)
 		linha.z_index = 14
 		mundo.add_child(linha)
-		fantasmas.append({"no": linha, "vida": 0.22, "vida_max": 0.22})
+		fantasmas.append({"no": linha, "vida": 0.22, "vida_max": 0.22, "alfa_max": 0.8})
+
+## Explosão estilo anime: clarão + detritos pixel quadrados com gravidade
+## + fumaça que cresce e some. Usada em impactos fortes, ultimate e K.O.
+func explosao_pixel(pos: Vector2, cor: Color, forca := 1.0) -> void:
+	for i in int(16 * forca):
+		var tam := rng.randf_range(5.0, 13.0) * forca
+		var detrito := Polygon2D.new()
+		detrito.polygon = PackedVector2Array([Vector2(-tam, -tam), Vector2(tam, -tam),
+			Vector2(tam, tam), Vector2(-tam, tam)])
+		detrito.color = [Color(1, 0.92, 0.6), cor.lightened(0.35), cor,
+			Color(0.32, 0.28, 0.34)][i % 4]
+		detrito.position = pos
+		detrito.rotation = rng.randf() * TAU
+		detrito.z_index = 23
+		mundo.add_child(detrito)
+		var ang := rng.randf() * TAU
+		var vel := Vector2(cos(ang), sin(ang) - 0.55) * rng.randf_range(180.0, 460.0) * forca
+		fantasmas.append({"no": detrito, "vida": rng.randf_range(0.45, 0.8),
+			"vida_max": 0.8, "alfa_max": 1.0, "vel": vel, "giro": rng.randf_range(-9.0, 9.0)})
+	for i in int(8 * forca):
+		var fumaca := Polygon2D.new()
+		var pts := PackedVector2Array()
+		for k in 12:
+			var a := TAU * k / 12.0
+			pts.append(Vector2(cos(a), sin(a)) * rng.randf_range(16.0, 30.0) * forca)
+		fumaca.polygon = pts
+		fumaca.color = Color(0.42, 0.4, 0.48, 0.5)
+		fumaca.position = pos + Vector2(rng.randf_range(-46, 46), rng.randf_range(-36, 20)) * forca
+		fumaca.z_index = 22
+		mundo.add_child(fumaca)
+		fumaca.set_meta("cresce", 2.6)
+		fantasmas.append({"no": fumaca, "vida": 0.75, "vida_max": 0.75, "alfa_max": 0.5,
+			"vel": Vector2(rng.randf_range(-40, 40), rng.randf_range(-95, -45)), "sem_gravidade": true})
 
 func salvar() -> void:
 	var f := FileAccess.open("user://sumarius2d_save.json", FileAccess.WRITE)
@@ -335,7 +441,12 @@ func carregar_save() -> void:
 
 func limpar() -> void:
 	for c in raiz_ui.get_children():
+		if c != conteudo_ui:
+			c.queue_free()
+	for c in conteudo_ui.get_children():
 		c.queue_free()
+	fundo_menu_tex = null
+	fundo_menu_veu = null
 	for c in mundo.get_children():
 		c.queue_free()
 	lutadores.clear()
@@ -357,7 +468,7 @@ func limpar() -> void:
 	hitstop_t = 0.0
 	shake = 0.0
 	Engine.time_scale = 1.0
-	mundo.position = Vector2.ZERO
+	mundo.position = Vector2(desloc_x, 0)
 
 func rotulo(texto: String, tamanho: int, cor: Color, pos: Vector2, pai: Node = null, largura := 0.0) -> Label:
 	var l := Label.new()
@@ -374,7 +485,7 @@ func rotulo(texto: String, tamanho: int, cor: Color, pos: Vector2, pai: Node = n
 		l.size = Vector2(largura, tamanho * 1.7)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	(pai if pai else raiz_ui).add_child(l)
+	(pai if pai else conteudo_ui).add_child(l)
 	return l
 
 func estilo_caixa(cor: Color, raio := 16, borda := Color(0.92, 0.76, 0.36), largura_borda := 3) -> StyleBoxFlat:
@@ -386,9 +497,14 @@ func estilo_caixa(cor: Color, raio := 16, borda := Color(0.92, 0.76, 0.36), larg
 	e.shadow_color = Color(0, 0, 0, 0.45)
 	e.shadow_size = 6
 	e.shadow_offset = Vector2(0, 3)
+	# margens enxutas: o tamanho mínimo não estoura o retângulo do botão
+	e.content_margin_left = 8
+	e.content_margin_right = 8
+	e.content_margin_top = 2
+	e.content_margin_bottom = 2
 	return e
 
-func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0.36, 0.95), fonte := 26) -> Button:
+func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0.36, 0.95), fonte := 26, pai: Node = null) -> Button:
 	var b := Button.new()
 	b.text = texto
 	b.position = ret.position
@@ -412,7 +528,7 @@ func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0
 	b.pressed.connect(func() -> void:
 		tocar("clique", 0.7)
 		acao.call())
-	raiz_ui.add_child(b)
+	(pai if pai else conteudo_ui).add_child(b)
 	return b
 
 func painel(ret: Rect2, cor := Color(0.08, 0.06, 0.2, 0.9), pai: Node = null) -> Panel:
@@ -420,24 +536,30 @@ func painel(ret: Rect2, cor := Color(0.08, 0.06, 0.2, 0.9), pai: Node = null) ->
 	p.position = ret.position
 	p.size = ret.size
 	p.add_theme_stylebox_override("panel", estilo_caixa(cor, 20, Color(0.92, 0.76, 0.36, 0.9), 3))
-	(pai if pai else raiz_ui).add_child(p)
+	(pai if pai else conteudo_ui).add_child(p)
 	return p
 
 func fundo_tela(cenario: String, escurecer := 0.25) -> void:
+	# fundo cobre a tela REAL inteira (sem bordas pretas em 19.5:9/20:9)
 	var tr := TextureRect.new()
 	tr.texture = tex("res://assets/stages/" + cenario + ".png")
-	tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tr.position = Vector2.ZERO
+	tr.size = Vector2(largura_tela, altura_tela)
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	tr.modulate = Color(1 - escurecer, 1 - escurecer, 1 - escurecer)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	raiz_ui.add_child(tr)
+	fundo_menu_tex = tr
 	# véu escuro embaixo p/ destacar botões
 	var veu := ColorRect.new()
 	veu.position = Vector2(0, H * 0.55)
-	veu.size = Vector2(W, H * 0.45)
+	veu.size = Vector2(largura_tela, altura_tela - H * 0.55)
 	veu.color = Color(0.03, 0.02, 0.09, 0.42)
 	veu.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	raiz_ui.add_child(veu)
+	fundo_menu_veu = veu
+	trazer_conteudo_pra_frente()
 
 func retrato(id: String, pos: Vector2, tam: float, pai: Node = null) -> TextureRect:
 	var tr := TextureRect.new()
@@ -448,7 +570,7 @@ func retrato(id: String, pos: Vector2, tam: float, pai: Node = null) -> TextureR
 	tr.size = Vector2(tam, tam)
 	tr.custom_minimum_size = Vector2(tam, tam)
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	(pai if pai else raiz_ui).add_child(tr)
+	(pai if pai else conteudo_ui).add_child(tr)
 	return tr
 
 func retrato_emoldurado(id: String, pos: Vector2, tam: float, cor_borda := Color(0.95, 0.78, 0.38), pai: Node = null) -> Control:
@@ -456,7 +578,7 @@ func retrato_emoldurado(id: String, pos: Vector2, tam: float, cor_borda := Color
 	caixa.position = pos
 	caixa.size = Vector2(tam, tam)
 	caixa.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	(pai if pai else raiz_ui).add_child(caixa)
+	(pai if pai else conteudo_ui).add_child(caixa)
 	var moldura := Panel.new()
 	moldura.position = Vector2(-4, -4)
 	moldura.size = Vector2(tam + 8, tam + 8)
@@ -485,7 +607,7 @@ func sprite_ui(id: String, pos: Vector2, altura: float, virado := false, pai: No
 	tr.flip_h = virado
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	(pai if pai else raiz_ui).add_child(tr)
+	(pai if pai else conteudo_ui).add_child(tr)
 	anim_ui.append({"no": tr, "atlas": atlas, "fw": fw, "fh": fh, "nova": nova,
 		"base_y": pos.y, "t": rng.randf() * 0.5, "fase": rng.randf() * TAU})
 	return tr
@@ -510,12 +632,12 @@ func barra_stat(pos: Vector2, rot: String, frac: float, cor: Color, largura := 2
 	fundo_b.position = pos + Vector2(112, 2)
 	fundo_b.size = Vector2(largura, 20)
 	fundo_b.add_theme_stylebox_override("panel", estilo_caixa(Color(0.05, 0.04, 0.12, 0.9), 8, Color(0.9, 0.75, 0.35, 0.6), 2))
-	raiz_ui.add_child(fundo_b)
+	conteudo_ui.add_child(fundo_b)
 	var frente := Panel.new()
 	frente.position = pos + Vector2(114, 4)
 	frente.size = Vector2(maxf(6.0, (largura - 4.0) * clampf(frac, 0.0, 1.0)), 16)
 	frente.add_theme_stylebox_override("panel", estilo_caixa(cor, 7, Color(0, 0, 0, 0), 0))
-	raiz_ui.add_child(frente)
+	conteudo_ui.add_child(frente)
 
 func stats_personagem(id: String, pos: Vector2, largura := 250.0) -> void:
 	var d: Array = Dados.LUTADORES[id]
@@ -539,7 +661,9 @@ func mostrar_menu() -> void:
 	sprite_ui("hermione", Vector2(215, 420), 260)
 	sprite_ui("voldemort", Vector2(968, 300), 380, true)
 	sprite_ui("dumbledore", Vector2(812, 420), 260, true)
-	# logo animado (pulso + brilho)
+	# logo animado (pulso + brilho + sombra roxa deslocada, cores vivas)
+	var logo_sombra := rotulo("⚡ SUMARIUS 2D ⚡", 86, Color(0.55, 0.2, 0.85, 0.85), Vector2(195, 32), null, 900)
+	logo_sombra.size = Vector2(900, 110)
 	var logo := rotulo("⚡ SUMARIUS 2D ⚡", 86, Color(1, 0.85, 0.4), Vector2(190, 26), null, 900)
 	logo.size = Vector2(900, 110)
 	logo.pivot_offset = Vector2(450, 55)
@@ -548,10 +672,10 @@ func mostrar_menu() -> void:
 	tw.parallel().tween_property(logo, "modulate", Color(1.18, 1.1, 0.85), 0.9)
 	tw.tween_property(logo, "scale", Vector2.ONE, 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.parallel().tween_property(logo, "modulate", Color.WHITE, 0.9)
-	rotulo("Lendas de Hogwarts — duelos de bruxos", 30, Color(0.96, 0.92, 1), Vector2(290, 138), null, 700)
+	rotulo("✨ Lendas de Hogwarts — duelos de bruxos ✨", 30, Color(1, 0.92, 0.6), Vector2(290, 138), null, 700)
 	painel(Rect2(420, 180, 440, 46), Color(0.06, 0.05, 0.16, 0.85))
 	rotulo("🪙 %d moedas   •   🏆 %d vitórias" % [int(save.moedas), int(save.vitorias)], 25, Color(1, 0.9, 0.55), Vector2(420, 188), null, 440)
-	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(415, 240, 450, 86), func() -> void:
+	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(415, 232, 450, 78), func() -> void:
 		modo_sel = "livre"
 		mostrar_selecao(), Color(0.62, 0.16, 0.14, 0.97), 36)
 	var tw2 := batalha.create_tween().set_loops()
@@ -566,7 +690,7 @@ func mostrar_menu() -> void:
 		var m: Array = modos[i]
 		var col := i % 2
 		var lin := i / 2
-		botao(m[0], Rect2(415 + col * 232, 342 + lin * 84, 218, 70), func() -> void:
+		botao(m[0], Rect2(415 + col * 232, 324 + lin * 78, 218, 64), func() -> void:
 			modo_sel = m[1]
 			if m[1] == "loja":
 				mostrar_loja()
@@ -576,7 +700,19 @@ func mostrar_menu() -> void:
 				mostrar_historia()
 			else:
 				mostrar_selecao(), Color(0.16, 0.12, 0.38, 0.95), 20 if m[0].length() > 15 else 23)
-	botao("🌐 TORNEIO MULTIPLAYER", Rect2(415, 594, 450, 54), func() -> void: mostrar_mp(), Color(0.12, 0.4, 0.42, 0.97), 24)
+	botao("🌐 TORNEIO MULTIPLAYER", Rect2(415, 560, 450, 50), func() -> void: mostrar_mp(), Color(0.12, 0.4, 0.42, 0.97), 24)
+	# v3.3: botão ADMIN grande e visível já na tela inicial (funções atrás da senha)
+	var admin_btn := botao("🛠️ ADMIN", Rect2(415, 620, 450, 56), func() -> void: abrir_login_dev(), Color(0.72, 0.13, 0.1, 0.98), 28)
+	admin_btn.name = "BotaoAdmin"
+	admin_btn.add_theme_stylebox_override("normal",
+		estilo_caixa(Color(0.72, 0.13, 0.1, 0.98), 16, Color(1, 0.85, 0.35), 5))
+	admin_btn.add_theme_stylebox_override("hover",
+		estilo_caixa(Color(0.85, 0.2, 0.14, 0.98), 16, Color(1, 0.92, 0.5), 5))
+	admin_btn.add_theme_stylebox_override("pressed",
+		estilo_caixa(Color(0.95, 0.3, 0.18, 0.98), 16, Color(1, 0.95, 0.6), 5))
+	var tw_admin := admin_btn.create_tween().set_loops()
+	tw_admin.tween_property(admin_btn, "scale", Vector2.ONE * 1.025, 0.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw_admin.tween_property(admin_btn, "scale", Vector2.ONE, 0.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	var dev_btn := botao("⚙", Rect2(1226, 664, 44, 44), func() -> void: abrir_login_dev(), Color(0.1, 0.09, 0.24, 0.55), 20)
 	dev_btn.modulate.a = 0.55
 	var segurar_logo := Button.new()
@@ -585,8 +721,9 @@ func mostrar_menu() -> void:
 	segurar_logo.modulate.a = 0.0
 	segurar_logo.button_down.connect(func() -> void: dev_logo_t = tempo_global)
 	segurar_logo.button_up.connect(func() -> void: dev_logo_t = -1.0)
-	raiz_ui.add_child(segurar_logo)
-	rotulo("Jogo de fã, não comercial e não oficial.", 16, Color(0.88, 0.88, 0.96, 0.8), Vector2(240, 690), null, 800)
+	conteudo_ui.add_child(segurar_logo)
+	var aviso := rotulo("Jogo de fã, não comercial e não oficial.", 15, Color(0.88, 0.88, 0.96, 0.8), Vector2(16, 692), null, 380)
+	aviso.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 
 # ---------- seleção estilo Z Legends ----------
 func mostrar_selecao() -> void:
@@ -648,7 +785,7 @@ func mostrar_selecao() -> void:
 			mold.position = Vector2(tx - 3, 533)
 			mold.size = Vector2(76, 60)
 			mold.add_theme_stylebox_override("panel", estilo_caixa(Color(0.6, 0.42, 0.08, 1), 8, Color(1, 0.88, 0.45), 4))
-			raiz_ui.add_child(mold)
+			conteudo_ui.add_child(mold)
 		var tb := TextureButton.new()
 		tb.texture_normal = tex("res://assets/stages/" + cid + ".png")
 		tb.ignore_texture_size = true
@@ -659,7 +796,7 @@ func mostrar_selecao() -> void:
 			tocar("clique", 0.6)
 			cenario_sel = cid
 			mostrar_selecao())
-		raiz_ui.add_child(tb)
+		conteudo_ui.add_child(tb)
 	# rodapé: dificuldade (popup) + lutar
 	if modo_sel != "treino":
 		var difs := ["Fácil", "Normal", "Difícil", "Lendário"]
@@ -694,11 +831,8 @@ func preview_personagem(id: String, pos: Vector2, na_selecao: bool) -> void:
 func popup_dificuldade() -> void:
 	var camada := Control.new()
 	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
-	raiz_ui.add_child(camada)
-	var veu := ColorRect.new()
-	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	veu.color = Color(0.02, 0.02, 0.07, 0.72)
-	camada.add_child(veu)
+	conteudo_ui.add_child(camada)
+	veu_largo(camada, Color(0.02, 0.02, 0.07, 0.72))
 	var p := Panel.new()
 	p.position = Vector2(390, 180)
 	p.size = Vector2(500, 380)
@@ -836,7 +970,7 @@ func mostrar_config() -> void:
 		save.musica = v
 		musica_player.volume_db = linear_to_db(maxf(0.001, v * 0.8))
 		salvar())
-	raiz_ui.add_child(sm)
+	conteudo_ui.add_child(sm)
 	rotulo("🔊 Efeitos", 26, Color.WHITE, Vector2(400, 268))
 	var ss := HSlider.new()
 	ss.min_value = 0; ss.max_value = 1; ss.step = 0.05; ss.value = float(save.sfx)
@@ -845,7 +979,7 @@ func mostrar_config() -> void:
 		save.sfx = v
 		salvar()
 		tocar("feitico", 0.7))
-	raiz_ui.add_child(ss)
+	conteudo_ui.add_child(ss)
 	rotulo("🎚 Dificuldade da IA", 26, Color.WHITE, Vector2(400, 345), null, 480)
 	var difs := ["Fácil", "Normal", "Difícil", "Lendário"]
 	for i in 4:
@@ -862,7 +996,7 @@ func mostrar_config() -> void:
 		save.vozes = v
 		salvar()
 		falar_id("harry", "especial"))
-	raiz_ui.add_child(sv)
+	conteudo_ui.add_child(sv)
 	rotulo("Touch: ◀▶ mover (2 toques = dash), ⬆ pulo, 👊 ataque (segurar = sopro),\n💥 pesado, Z especial (segurar = rajada, ⬆+Z = especial 2), Z⚡ ultimate, 🛡 defesa, 🔋 carregar.", 17, Color(0.9, 0.9, 1), Vector2(390, 470), null, 500)
 	botao("⬅ Voltar", Rect2(520, 545, 240, 62), func() -> void: mostrar_menu())
 
@@ -922,7 +1056,7 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.id = id
 	l.nome = d[0]
 	l.maxhp = float(d[1]); l.hp = l.maxhp
-	l.vel = float(d[2]); l.poder = float(d[3]); l.magia = float(d[4])
+	l.vel = float(d[2]) * 1.12; l.poder = float(d[3]); l.magia = float(d[4])  # arena mais larga
 	l.escala = float(d[5]); l.cor = d[7]
 	l.lado = lado
 	l.eh_jogador = lado == 0
@@ -933,7 +1067,7 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	var pts := PackedVector2Array()
 	for i in 24:
 		var a := TAU * i / 24.0
-		pts.append(Vector2(cos(a) * 74, sin(a) * 14))
+		pts.append(Vector2(cos(a) * 58, sin(a) * 11))
 	l.sombra.polygon = pts
 	l.sombra.color = Color(0, 0, 0, 0.38)
 	l.sombra.position.y = 5
@@ -956,48 +1090,63 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.vassoura.polygon = PackedVector2Array([Vector2(-95, 6), Vector2(70, -4), Vector2(78, 2),
 		Vector2(-70, 12), Vector2(-118, 26), Vector2(-128, 2), Vector2(-112, -12)])
 	l.vassoura.color = Color(0.45, 0.3, 0.16)
-	l.vassoura.position.y = -52.0 * l.escala
+	l.vassoura.scale = Vector2.ONE * 0.8
+	l.vassoura.position.y = -42.0 * l.escala
 	l.vassoura.visible = false
 	l.add_child(l.vassoura)
 	l.escudo = Polygon2D.new()
 	var epts := PackedVector2Array()
 	for i in 28:
 		var a := TAU * i / 28.0
-		epts.append(Vector2(cos(a) * 84, sin(a) * 128))
+		epts.append(Vector2(cos(a) * 66, sin(a) * 102))
 	l.escudo.polygon = epts
 	l.escudo.color = Color(0.5, 0.85, 1.0, 0.26)
-	l.escudo.position.y = -135.0 * l.escala
+	l.escudo.position.y = -108.0 * l.escala
 	l.escudo.visible = false
 	l.add_child(l.escudo)
 	l.anel_aura = Polygon2D.new()
 	var apts := PackedVector2Array()
 	for i in 28:
 		var a := TAU * i / 28.0
-		apts.append(Vector2(cos(a) * 86, sin(a) * 20))
+		apts.append(Vector2(cos(a) * 68, sin(a) * 16))
 	l.anel_aura.polygon = apts
 	l.anel_aura.color = Color(l.cor.r, l.cor.g, l.cor.b, 0.4)
 	l.anel_aura.position.y = 2
 	l.anel_aura.visible = false
 	l.add_child(l.anel_aura)
 	l.aura = CPUParticles2D.new()
-	l.aura.amount = 64
-	l.aura.lifetime = 0.6
+	l.aura.amount = 110
+	l.aura.lifetime = 0.52
 	l.aura.emission_shape = CPUParticles2D.EMISSION_SHAPE_SPHERE
-	l.aura.emission_sphere_radius = 58.0 * l.escala
+	l.aura.emission_sphere_radius = 44.0 * l.escala
 	l.aura.direction = Vector2(0, -1)
-	l.aura.spread = 32.0
-	l.aura.initial_velocity_min = 130.0
-	l.aura.initial_velocity_max = 280.0
-	l.aura.scale_amount_min = 3.5
-	l.aura.scale_amount_max = 7.5
+	l.aura.spread = 17.0
+	l.aura.gravity = Vector2(0, -420)  # chamas acelerando p/ cima
+	l.aura.initial_velocity_min = 170.0
+	l.aura.initial_velocity_max = 330.0
+	l.aura.damping_min = 60.0
+	l.aura.damping_max = 140.0
+	l.aura.scale_amount_min = 3.2
+	l.aura.scale_amount_max = 7.0
+	var curva_aura := Curve.new()
+	curva_aura.add_point(Vector2(0, 1))
+	curva_aura.add_point(Vector2(0.55, 0.75))
+	curva_aura.add_point(Vector2(1, 0.08))
+	l.aura.scale_amount_curve = curva_aura
+	var grad_aura := Gradient.new()
+	grad_aura.set_color(0, Color(1, 1, 1, 0.95))
+	grad_aura.set_color(1, Color(l.cor.r, l.cor.g, l.cor.b, 0.0))
+	grad_aura.add_point(0.35, Color(l.cor.lightened(0.45).r, l.cor.lightened(0.45).g,
+		l.cor.lightened(0.45).b, 0.85))
+	l.aura.color_ramp = grad_aura
 	l.aura.color = l.cor
-	l.aura.position.y = -130.0 * l.escala
+	l.aura.position.y = -104.0 * l.escala
 	l.aura.emitting = false
 	l.add_child(l.aura)
 	l.circulo = Node2D.new()
 	l.circulo.position.y = 4
 	l.circulo.visible = false
-	for raio_c in [86.0, 64.0]:
+	for raio_c in [68.0, 50.0]:
 		var anel_c := Line2D.new()
 		var cpts := PackedVector2Array()
 		for i in 33:
@@ -1010,19 +1159,19 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	for i in 8:
 		var runa := Label.new()
 		runa.text = "✦"
-		runa.add_theme_font_size_override("font_size", 26)
+		runa.add_theme_font_size_override("font_size", 21)
 		runa.add_theme_color_override("font_color", l.cor.lightened(0.4))
 		var a3 := TAU * i / 8.0
-		runa.position = Vector2(cos(a3) * 75.0 - 10, sin(a3) * 23.0 - 16)
+		runa.position = Vector2(cos(a3) * 59.0 - 8, sin(a3) * 18.0 - 13)
 		l.circulo.add_child(runa)
 	l.circulo.scale = Vector2.ONE * l.escala
 	l.add_child(l.circulo)
 	l.estrelas = Label.new()
 	l.estrelas.text = "★  ★  ★"
-	l.estrelas.add_theme_font_size_override("font_size", 34)
+	l.estrelas.add_theme_font_size_override("font_size", 27)
 	l.estrelas.add_theme_color_override("font_color", Color(1, 0.9, 0.4))
-	l.estrelas.position = Vector2(-52, -86)
-	l.estrelas.pivot_offset = Vector2(52, 20)
+	l.estrelas.position = Vector2(-42, -68)
+	l.estrelas.pivot_offset = Vector2(42, 16)
 	l.estrelas.visible = false
 	l.add_child(l.estrelas)
 	l.set_pose(0)
@@ -1036,8 +1185,11 @@ func camada_cenario(caminho: String, z: int, folga: float) -> Sprite2D:
 	var s := Sprite2D.new()
 	s.texture = t
 	s.position = Vector2(W / 2, H / 2)
-	var esc: float = maxf(W / float(t.get_width()), H / float(t.get_height())) * folga
+	# cobre a largura REAL (expandida) sem bordas pretas; folga p/ parallax
+	var esc: float = maxf(largura_tela / float(t.get_width()),
+		altura_tela / float(t.get_height())) * folga
 	s.scale = Vector2.ONE * esc
+	s.set_meta("folga", folga)
 	s.z_index = z
 	mundo.add_child(s)
 	return s
@@ -1059,7 +1211,7 @@ func particulas_ambiente(cenario: String) -> void:
 	p.lifetime = 4.5
 	p.preprocess = 4.5
 	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
-	p.emission_rect_extents = Vector2(W / 2, H / 2)
+	p.emission_rect_extents = Vector2(largura_tela / 2, H / 2)
 	p.position = Vector2(W / 2, H / 2)
 	p.direction = c[1]
 	p.spread = 38.0
@@ -1082,7 +1234,7 @@ func iniciar_luta() -> void:
 	fundo_fg = camada_cenario(base + "_fg.png", 30, 1.18)
 	particulas_ambiente(String(cfg_luta.cenario))
 	bancos = [cfg_luta.time.slice(1), cfg_luta.inimigos.slice(1)]
-	lutadores = [criar_lutador(cfg_luta.time[0], 0, 330), criar_lutador(cfg_luta.inimigos[0], 1, 950)]
+	lutadores = [criar_lutador(cfg_luta.time[0], 0, entrada_x(0)), criar_lutador(cfg_luta.inimigos[0], 1, entrada_x(1))]
 	tempo_luta = 99.0
 	combo = [0, 0]
 	combo_mostrado = [0, 0]
@@ -1107,10 +1259,11 @@ func mostrar_vs() -> void:
 	vs_t = 1.7
 	vs_camada = Control.new()
 	vs_camada.set_anchors_preset(Control.PRESET_FULL_RECT)
-	raiz_ui.add_child(vs_camada)
+	conteudo_ui.add_child(vs_camada)
 	var bg := TextureRect.new()
 	bg.texture = tex("res://assets/stages/" + String(cfg_luta.cenario) + ".png")
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.position = Vector2(-desloc_x, 0)
+	bg.size = Vector2(largura_tela, altura_tela)
 	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	bg.modulate = Color(0.45, 0.42, 0.6)
@@ -1173,7 +1326,7 @@ func comecar_entrada() -> void:
 		preparar_entrada(lutadores[lado], lado * 0.4, 1.15)
 
 func preparar_entrada(l: Lutador, atraso: float, dur: float) -> void:
-	l.entrada_para = Vector2(330.0 if l.lado == 0 else 950.0, CHAO)
+	l.entrada_para = Vector2(entrada_x(l.lado), CHAO)
 	l.entrada_atraso = atraso
 	l.entrada_dur = dur
 	l.entrada_p = 0.0
@@ -1181,12 +1334,12 @@ func preparar_entrada(l: Lutador, atraso: float, dur: float) -> void:
 	l.invuln_t = atraso + dur + 0.4
 	match l.entrada_tipo:
 		"vassoura":
-			l.entrada_de = Vector2(-140.0 if l.lado == 0 else W + 140.0, 150.0)
+			l.entrada_de = Vector2(arena_min() - 150.0 if l.lado == 0 else arena_max() + 150.0, 150.0)
 			l.vassoura.visible = true
 		"fenix":
 			l.entrada_de = Vector2(l.entrada_para.x, -220.0)
 		"fumaca_negra":
-			l.entrada_de = Vector2(-160.0 if l.lado == 0 else W + 160.0, 300.0)
+			l.entrada_de = Vector2(arena_min() - 170.0 if l.lado == 0 else arena_max() + 170.0, 300.0)
 		"salto":
 			l.entrada_de = Vector2(l.entrada_para.x + (240.0 if l.lado == 0 else -240.0), -260.0)
 		_:
@@ -1216,7 +1369,7 @@ func atualizar_entrada(delta: float) -> void:
 				var esc: float = l.escala_sprite * (0.25 + 0.75 * suave)
 				l.sprite.scale = Vector2(esc * (0.35 + 0.65 * absf(sin(p * PI * 2.2))), esc)
 				if rng.randf() < delta * 26.0:
-					particulas(l.position + Vector2(rng.randf_range(-50, 50), rng.randf_range(-230, -20)),
+					particulas(l.position + Vector2(rng.randf_range(-42, 42), rng.randf_range(-185, -16)),
 						Color(0.85, 0.85, 0.95, 0.9), 3, 90)
 			"vassoura":
 				l.position.x = lerpf(l.entrada_de.x, l.entrada_para.x, suave)
@@ -1230,14 +1383,14 @@ func atualizar_entrada(delta: float) -> void:
 				l.position.y = lerpf(l.entrada_de.y, CHAO, suave)
 				l.sprite.modulate = Color(1.25, 0.95, 0.7)
 				if rng.randf() < delta * 55.0:
-					particulas(l.position + Vector2(rng.randf_range(-60, 60), rng.randf_range(-240, -40)),
+					particulas(l.position + Vector2(rng.randf_range(-48, 48), rng.randf_range(-195, -32)),
 						Color(1, 0.55, 0.18), 4, 170)
 			"fumaca_negra":
 				l.position.x = lerpf(l.entrada_de.x, l.entrada_para.x, suave)
 				l.position.y = lerpf(l.entrada_de.y, CHAO, suave) + sin(p * PI * 4.0) * 42.0 * (1.0 - p)
 				l.sprite.modulate = Color(0.35, 0.32, 0.45, 0.45 + 0.55 * p)
 				if rng.randf() < delta * 48.0:
-					particulas(l.position + Vector2(rng.randf_range(-55, 55), rng.randf_range(-240, -30)),
+					particulas(l.position + Vector2(rng.randf_range(-44, 44), rng.randf_range(-195, -24)),
 						Color(0.12, 0.1, 0.18), 4, 120)
 			"salto":
 				l.position.x = lerpf(l.entrada_de.x, l.entrada_para.x, suave)
@@ -1285,8 +1438,8 @@ func balao(l: Lutador, texto: String) -> void:
 	b.add_theme_stylebox_override("normal", estilo)
 	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	b.size = Vector2(300, 86)
-	b.position = Vector2(clampf(l.position.x - 150.0, 16.0, W - 316.0),
-		maxf(120.0, l.position.y - 365.0 * l.escala))
+	b.position = Vector2(clampf(l.position.x - 150.0, arena_min() - 48.0, arena_max() - 252.0),
+		maxf(120.0, l.position.y - 300.0 * l.escala))
 	b.z_index = 40
 	mundo.add_child(b)
 	b.scale = Vector2.ONE * 0.5
@@ -1309,48 +1462,77 @@ func anunciar(texto: String, cor := Color(1, 0.85, 0.4), grande := false) -> voi
 
 # ---------- HUD ----------
 func criar_hud() -> void:
+	# HUD na raiz (tela real): barras esticam e retratos ficam nos cantos reais
 	hud.hp0 = BarraChanfrada.new()
-	hud.hp0.position = Vector2(84, 14)
 	hud.hp0.size = Vector2(478, 24)
 	hud.hp0.cor = Color(0.35, 0.92, 0.42)
 	raiz_ui.add_child(hud.hp0)
 	hud.hp1 = BarraChanfrada.new()
-	hud.hp1.position = Vector2(718, 14)
 	hud.hp1.size = Vector2(478, 24)
 	hud.hp1.cor = Color(0.35, 0.92, 0.42)
 	hud.hp1.invertida = true
 	raiz_ui.add_child(hud.hp1)
 	hud.mp0 = BarraChanfrada.new()
-	hud.mp0.position = Vector2(88, 42)
 	hud.mp0.size = Vector2(330, 14)
 	hud.mp0.cor = Color(0.35, 0.68, 1.0)
 	hud.mp0.segmentada = true
 	raiz_ui.add_child(hud.mp0)
 	hud.mp1 = BarraChanfrada.new()
-	hud.mp1.position = Vector2(862, 42)
 	hud.mp1.size = Vector2(330, 14)
 	hud.mp1.cor = Color(0.78, 0.48, 1.0)
 	hud.mp1.segmentada = true
 	hud.mp1.invertida = true
 	raiz_ui.add_child(hud.mp1)
-	hud.retrato0 = retrato_emoldurado(lutadores[0].id, Vector2(14, 8), 58, Color(0.5, 0.9, 1))
-	hud.retrato1 = retrato_emoldurado(lutadores[1].id, Vector2(1208, 8), 58, Color(1, 0.55, 0.45))
-	hud.nome0 = rotulo(lutadores[0].nome, 18, Color.WHITE, Vector2(88, 58))
-	hud.nome1 = rotulo(lutadores[1].nome, 18, Color.WHITE, Vector2(744, 58), null, 448)
+	hud.retrato0 = retrato_emoldurado(lutadores[0].id, Vector2(14, 8), 58, Color(0.5, 0.9, 1), raiz_ui)
+	hud.retrato1 = retrato_emoldurado(lutadores[1].id, Vector2(largura_tela - 72, 8), 58, Color(1, 0.55, 0.45), raiz_ui)
+	hud.nome0 = rotulo(lutadores[0].nome, 18, Color.WHITE, Vector2(88, 58), raiz_ui)
+	hud.nome1 = rotulo(lutadores[1].nome, 18, Color.WHITE, Vector2(744, 58), raiz_ui, 448)
 	hud.nome1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	# timer central
-	hud.timer = rotulo("99", 38, Color(1, 0.9, 0.5), Vector2(590, 8), null, 100)
-	hud.combo0 = rotulo("", 40, Color(1, 0.78, 0.3), Vector2(36, 150), null, 300)
+	hud.timer = rotulo("99", 38, Color(1, 0.9, 0.5), Vector2(590, 8), raiz_ui, 100)
+	hud.combo0 = rotulo("", 40, Color(1, 0.78, 0.3), Vector2(36, 150), raiz_ui, 300)
 	hud.combo0.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	hud.combo1 = rotulo("", 40, Color(1, 0.55, 0.45), Vector2(944, 150), null, 300)
+	hud.combo1 = rotulo("", 40, Color(1, 0.55, 0.45), Vector2(944, 150), raiz_ui, 300)
 	hud.combo1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hud.info = rotulo(info_modo(), 16, Color(0.95, 0.95, 1, 0.75), Vector2(490, 52), null, 300)
-	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(140, 238), null, 1000)
+	hud.info = rotulo(info_modo(), 16, Color(0.95, 0.95, 1, 0.75), Vector2(490, 52), raiz_ui, 300)
+	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(140, 238), raiz_ui, 1000)
 	anuncio.size = Vector2(1000, 110)
 	hud.banco_nos = []
-	atualizar_banco_hud()
-	botao("⏸", Rect2(618, 52, 44, 40), func() -> void: alternar_pausa(), Color(0.16, 0.12, 0.38, 0.9), 26)
+	hud.pausa_btn = botao("⏸", Rect2(618, 52, 44, 40), func() -> void: alternar_pausa(),
+		Color(0.16, 0.12, 0.38, 0.9), 26, raiz_ui)
 	criar_controles()
+	posicionar_hud()
+	atualizar_banco_hud()
+	trazer_conteudo_pra_frente()  # overlays (pausa/ult/VS) acima do HUD
+
+## Posiciona o HUD conforme a largura real: em 20:9 as barras de vida
+## esticam e retratos/combos/banco vão para os cantos reais da tela.
+func posicionar_hud() -> void:
+	if not hud.has("hp0"):
+		return
+	var centro := largura_tela / 2.0
+	var hp_w := centro - 84.0 - 72.0
+	var mp_w := hp_w * 0.69
+	hud.hp0.position = Vector2(84, 14)
+	hud.hp0.size = Vector2(hp_w, 24)
+	hud.hp1.position = Vector2(centro + 72, 14)
+	hud.hp1.size = Vector2(hp_w, 24)
+	hud.mp0.position = Vector2(88, 42)
+	hud.mp0.size = Vector2(mp_w, 14)
+	hud.mp1.position = Vector2(largura_tela - 88 - mp_w, 42)
+	hud.mp1.size = Vector2(mp_w, 14)
+	hud.retrato0.position = Vector2(14, 8)
+	hud.retrato1.position = Vector2(largura_tela - 72, 8)
+	hud.nome0.position = Vector2(88, 58)
+	hud.nome1.position = Vector2(centro + 76, 58)
+	hud.nome1.size = Vector2(hp_w - 4, 30)
+	hud.timer.position = Vector2(centro - 50, 8)
+	hud.info.position = Vector2(centro - 150, 52)
+	hud.combo0.position = Vector2(36, 150)
+	hud.combo1.position = Vector2(largura_tela - 336, 150)
+	anuncio.position = Vector2(centro - 500, 238)
+	hud.pausa_btn.position = Vector2(centro - 22, 52)
+	for barra in [hud.hp0, hud.hp1, hud.mp0, hud.mp1]:
+		barra.queue_redraw()
 
 func atualizar_banco_hud() -> void:
 	if not hud.has("banco_nos"):
@@ -1361,9 +1543,9 @@ func atualizar_banco_hud() -> void:
 	hud.banco_nos = []
 	for lado in 2:
 		for i in bancos[lado].size():
-			var x: float = 88.0 + i * 48.0 if lado == 0 else 1148.0 - i * 48.0
+			var x: float = 88.0 + i * 48.0 if lado == 0 else largura_tela - 132.0 - i * 48.0
 			var r := retrato_emoldurado(bancos[lado][i], Vector2(x, 84), 40,
-				Color(0.5, 0.9, 1) if lado == 0 else Color(1, 0.55, 0.45))
+				Color(0.5, 0.9, 1) if lado == 0 else Color(1, 0.55, 0.45), raiz_ui)
 			hud.banco_nos.append(r)
 			if lado == 0:
 				var tb := Button.new()
@@ -1387,6 +1569,7 @@ func info_modo() -> String:
 func criar_controles() -> void:
 	# HUD limpo v3.2: só o essencial. Dash=2 toques na direção, sopro=segurar 👊
 	# ou ⬆+👊, rajada=segurar Z, especial 2=⬆+Z, trocar=tocar no banco (topo).
+	# centros no espaço de design; posicionar_controles ancora nas bordas reais
 	botao_touch("◀", Vector2(64, 642), 40, "esq", Color(0.12, 0.1, 0.3, 0.45))
 	botao_touch("▶", Vector2(158, 642), 40, "dir", Color(0.12, 0.1, 0.3, 0.45))
 	botao_touch("⬆", Vector2(111, 552), 36, "pulo", Color(0.12, 0.1, 0.3, 0.45))
@@ -1396,6 +1579,7 @@ func criar_controles() -> void:
 	botao_touch("Z", Vector2(1108, 548), 40, "esp", Color(0.38, 0.2, 0.62, 0.55))
 	botao_touch("Z⚡", Vector2(1018, 622), 42, "ult", Color(0.66, 0.44, 0.06, 0.55))
 	botao_touch("🔋", Vector2(1018, 522), 36, "carregar", Color(0.18, 0.42, 0.3, 0.5))
+	posicionar_controles()
 
 func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor := Color(0.16, 0.12, 0.4, 0.85)) -> void:
 	var b := Button.new()
@@ -1421,8 +1605,21 @@ func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor
 	b.button_up.connect(func() -> void:
 		botoes[chave] = false
 		b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.1))
+	b.set_meta("centro_base", centro)
+	b.set_meta("raio", raio)
 	raiz_ui.add_child(b)
 	botoes_ui[chave] = b
+
+## Botões da esquerda ficam na borda esquerda real; os da direita, na direita.
+func posicionar_controles() -> void:
+	for chave in botoes_ui:
+		var b: Button = botoes_ui[chave]
+		if not is_instance_valid(b):
+			continue
+		var base: Vector2 = b.get_meta("centro_base")
+		var raio: float = b.get_meta("raio")
+		var cx := base.x if base.x < W / 2.0 else largura_tela - (W - base.x)
+		b.position = Vector2(cx, base.y) - Vector2(raio, raio)
 
 func tecla(codigos: Array) -> bool:
 	for c in codigos:
@@ -1480,11 +1677,8 @@ func alternar_pausa() -> void:
 	botoes.clear()
 	pausa_camada = Control.new()
 	pausa_camada.set_anchors_preset(Control.PRESET_FULL_RECT)
-	raiz_ui.add_child(pausa_camada)
-	var veu := ColorRect.new()
-	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	veu.color = Color(0.02, 0.02, 0.07, 0.68)
-	pausa_camada.add_child(veu)
+	conteudo_ui.add_child(pausa_camada)
+	veu_largo(pausa_camada, Color(0.02, 0.02, 0.07, 0.68))
 	var p := Panel.new()
 	p.position = Vector2(440, 170)
 	p.size = Vector2(400, 390)
@@ -1519,6 +1713,9 @@ func fechar_pausa() -> void:
 # ---------- loop principal ----------
 func _process(delta: float) -> void:
 	tempo_global += delta
+	var vp := get_viewport_rect().size
+	if absf(maxf(W, vp.x) - largura_tela) > 1.0 or absf(maxf(H, vp.y) - altura_tela) > 1.0:
+		atualizar_largura_tela()
 	if dev_logo_t >= 0.0 and tempo_global - dev_logo_t > 2.0:
 		dev_logo_t = -1.0
 		abrir_login_dev()
@@ -1553,9 +1750,9 @@ func _process(delta: float) -> void:
 			Engine.time_scale = 1.0
 	if shake > 0:
 		shake = maxf(0, shake - delta_real * 55.0)
-		mundo.position = Vector2(rng.randf_range(-shake, shake), rng.randf_range(-shake, shake) * 0.7)
+		mundo.position = Vector2(desloc_x + rng.randf_range(-shake, shake), rng.randf_range(-shake, shake) * 0.7)
 	else:
-		mundo.position = Vector2.ZERO
+		mundo.position = Vector2(desloc_x, 0)
 	if anuncio and is_instance_valid(anuncio) and anuncio.modulate.a > 0 and estado_luta == "luta":
 		anuncio.modulate.a = maxf(0, anuncio.modulate.a - delta * 0.75)
 	atualizar_parallax()
@@ -1784,7 +1981,11 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 	if dev_mana and l.eh_jogador:
 		l.mana = 100.0
 	l.carregando = bool(ent.get("carregar", false)) and no_chao and not l.defendendo and l.hurt_t <= 0
-	l.aura.emitting = l.carregando
+	# aura de chamas ao carregar; chamas menores quando o ultimate está pronto
+	l.aura.emitting = l.carregando or (l.mana >= 100.0 and estado_luta == "luta")
+	var qtd_aura := 110 if l.carregando else 44
+	if l.aura.amount != qtd_aura:
+		l.aura.amount = qtd_aura
 	l.anel_aura.visible = l.carregando
 	l.circulo.visible = l.carregando
 	if l.carregando:
@@ -1805,7 +2006,7 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 	var rajando := bool(ent.get("rajada", false)) and l.mana > 1.0 and l.hurt_t <= 0 and not l.defendendo and not l.carregando
 	if l.dash_t > 0:
 		l.dash_t -= delta
-		l.position.x += l.dash_dir * 980.0 * delta
+		l.position.x += l.dash_dir * 1090.0 * delta
 		l.fantasma_t -= delta
 		if l.fantasma_t <= 0:
 			l.fantasma_t = 0.032
@@ -1825,12 +2026,12 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 		l.vx = move_toward(l.vx, 0.0, (1700.0 if no_chao else 500.0) * delta)
 	if bool(ent.get("pulo", false)) and not l.get_meta("pulo_segurado", false) and l.hurt_t <= 0 and not l.defendendo:
 		if no_chao:
-			l.vy = -900
+			l.vy = -825
 			l.pulos = 1
 			poeira_chao(l.position, 6)
 			tocar("pulo", 0.6)
 		elif l.pulos < 2:
-			l.vy = -780
+			l.vy = -720
 			l.pulos = 2
 			particulas(l.position + Vector2(0, -26), Color(0.8, 0.9, 1), 12, 140)
 			tocar("pulo", 0.6)
@@ -1838,7 +2039,7 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 	# gravidade + pouso
 	if l.position.y < CHAO or l.vy < 0:
 		var vy_antes := l.vy
-		l.vy += 2250.0 * delta
+		l.vy += 2060.0 * delta
 		l.position.y += l.vy * delta
 		if l.position.y >= CHAO:
 			l.position.y = CHAO
@@ -1847,8 +2048,8 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 			if vy_antes > 520.0:
 				poeira_chao(l.position, 12)
 				achatamento(l)
-	l.position.x = clampf(l.position.x, 70, 1210)
-	if l.position.x <= 70.0 or l.position.x >= 1210.0:
+	l.position.x = clampf(l.position.x, arena_min(), arena_max())
+	if l.position.x <= arena_min() or l.position.x >= arena_max():
 		l.vx = 0.0
 	# ações (borda de subida)
 	acao_borda(l, ent, "atq", func() -> void: atacar(l, alvo, false))
@@ -1870,7 +2071,7 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 			l.set_pose(12 if l.combo_idx % 2 == 0 else 8)
 			l.combo_idx += 1
 			l.pose_t = 0.12
-			lancar_projetil(l, alvo, l.magia * 0.13, 850.0, 11.0, l.cor, "", false, 0.95)
+			lancar_projetil(l, alvo, l.magia * 0.13, 930.0, 9.5, l.cor, "", false, 0.95)
 			if rng.randf() < 0.5:
 				tocar("feitico", 0.32)
 	# pose final por prioridade
@@ -1930,11 +2131,17 @@ func atualizar_fantasmas(delta: float) -> void:
 				f.no.queue_free()
 			fantasmas.remove_at(i)
 			continue
-		f.no.modulate.a = 0.5 * clampf(f.vida / f.vida_max, 0.0, 1.0)
+		if f.has("vel"):
+			f.no.position += f.vel * delta
+			if not f.get("sem_gravidade", false):
+				f.vel.y += 1250.0 * delta
+			if f.has("giro"):
+				f.no.rotation += float(f.giro) * delta
+		f.no.modulate.a = float(f.get("alfa_max", 0.5)) * clampf(f.vida / f.vida_max, 0.0, 1.0)
 		if f.no.has_meta("cresce"):
 			var prog: float = 1.0 - clampf(f.vida / f.vida_max, 0.0, 1.0)
 			f.no.scale = Vector2.ONE * lerpf(1.0, float(f.no.get_meta("cresce")), prog)
-			f.no.modulate.a = 0.9 * (1.0 - prog)
+			f.no.modulate.a = float(f.get("alfa_max", 0.9)) * (1.0 - prog)
 
 func acao_borda(l: Lutador, ent: Dictionary, chave: String, fn: Callable) -> void:
 	var agora := bool(ent.get(chave, false))
@@ -1950,7 +2157,7 @@ func dash(l: Lutador, alvo: Lutador) -> void:
 	l.dash_t = 0.22
 	l.fantasma_t = 0.0
 	# perseguição: dash em direção ao oponente se estiver longe
-	l.dash_dir = signi(int(alvo.position.x - l.position.x)) if absf(alvo.position.x - l.position.x) > 240 else l.dir
+	l.dash_dir = signi(int(alvo.position.x - l.position.x)) if absf(alvo.position.x - l.position.x) > 205 else l.dir
 	if l.dash_dir == 0:
 		l.dash_dir = l.dir
 	l.dir = l.dash_dir
@@ -1970,15 +2177,15 @@ func atacar(l: Lutador, alvo: Lutador, pesado: bool) -> void:
 		l.set_pose(8 + l.combo_idx % 3)
 		l.combo_idx += 1
 	l.pose_t = 0.24 if pesado else 0.2
-	particulas(l.position + Vector2(l.dir * 105, -165), l.cor.lightened(0.35), 7, 210)
+	particulas(l.position + Vector2(l.dir * 84, -132), l.cor.lightened(0.35), 7, 210)
 	tocar("grito", 0.45)
 	var dist := absf(alvo.position.x - l.position.x)
-	var alcance := 195.0 if pesado else 172.0
-	if dist <= alcance and absf(alvo.position.y - l.position.y) < 175:
+	var alcance := 168.0 if pesado else 148.0
+	if dist <= alcance and absf(alvo.position.y - l.position.y) < 150:
 		var dano := l.poder * (1.05 if pesado else 0.55) * rng.randf_range(0.9, 1.15)
 		aplicar_dano(alvo, dano, l, 300.0 if pesado else 140.0, pesado)
 	else:
-		particulas(l.position + Vector2(l.dir * 95, -150), l.cor, 6, 160)
+		particulas(l.position + Vector2(l.dir * 76, -120), l.cor, 6, 160)
 
 func sopro(l: Lutador, alvo: Lutador) -> void:
 	if l.sopro_cd > 0 or l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0:
@@ -1990,11 +2197,11 @@ func sopro(l: Lutador, alvo: Lutador) -> void:
 	tocar("dash", 0.9)
 	# cone de vento
 	for i in 16:
-		var dist := rng.randf_range(50.0, 330.0)
-		particulas(l.position + Vector2(l.dir * dist, -140 + rng.randf_range(-70, 70)),
+		var dist := rng.randf_range(42.0, 300.0)
+		particulas(l.position + Vector2(l.dir * dist, -112 + rng.randf_range(-56, 56)),
 			Color(0.85, 0.95, 1, 0.85), 1, 220)
 	var dist_alvo := absf(alvo.position.x - l.position.x)
-	if dist_alvo <= 360.0 and absf(alvo.position.y - l.position.y) < 210.0:
+	if dist_alvo <= 325.0 and absf(alvo.position.y - l.position.y) < 178.0:
 		aplicar_dano(alvo, 9.0, l, 560.0)
 		anunciar("💨 SOPRO!", Color(0.8, 0.95, 1))
 
@@ -2011,8 +2218,8 @@ func especial(l: Lutador, alvo: Lutador, idx: int) -> void:
 	anunciar(nome_feitico + "!", l.cor.lightened(0.35))
 	falar(l, "especial")
 	tocar("feitico" if idx == 0 else "feitico_pesado")
-	anel_choque(l.position + Vector2(l.dir * 92, -150 * l.escala), l.cor, 90.0)
-	lancar_projetil(l, alvo, l.magia * (0.85 if idx == 0 else 1.25), 780.0, 19.0, l.cor, nome_feitico)
+	anel_choque(l.position + Vector2(l.dir * 74, -120 * l.escala), l.cor, 76.0)
+	lancar_projetil(l, alvo, l.magia * (0.85 if idx == 0 else 1.25), 865.0, 16.0, l.cor, nome_feitico)
 
 func ultimate(l: Lutador, alvo: Lutador) -> void:
 	if l.mana < 100 or estado_luta != "luta" or not l.vivo:
@@ -2025,6 +2232,9 @@ func ultimate(l: Lutador, alvo: Lutador) -> void:
 	ult_pendente = {"atacante": l, "alvo": alvo}
 	falar(l, "ultimate", Dados.LUTADORES[l.id][10] + "!")
 	l.circulo.visible = true
+	l.aura.emitting = true
+	l.aura.amount = 140
+	l.anel_aura.visible = true
 	tocar("circulo_magico", 0.8)
 	tocar("ultimate")
 	shake = 8
@@ -2032,12 +2242,8 @@ func ultimate(l: Lutador, alvo: Lutador) -> void:
 	camada.name = "ult_camada"
 	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
 	camada.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	raiz_ui.add_child(camada)
-	var escurece := ColorRect.new()
-	escurece.set_anchors_preset(Control.PRESET_FULL_RECT)
-	escurece.color = Color(0.02, 0.01, 0.08, 0.0)
-	escurece.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	camada.add_child(escurece)
+	conteudo_ui.add_child(camada)
+	var escurece := veu_largo(camada, Color(0.02, 0.01, 0.08, 0.0))
 	escurece.create_tween().tween_property(escurece, "color:a", 0.58, 0.25)
 	var faixa := ColorRect.new()
 	faixa.position = Vector2(0, 248)
@@ -2049,10 +2255,10 @@ func ultimate(l: Lutador, alvo: Lutador) -> void:
 	rotulo(Dados.LUTADORES[l.id][10] + "!", 60, Color(1, 0.85, 0.35),
 		Vector2(490 if l.lado == 0 else 50, 318), camada, 740)
 	rotulo(l.nome, 32, Color.WHITE, Vector2(490 if l.lado == 0 else 50, 402), camada, 740)
-	particulas(l.position + Vector2(0, -140), l.cor, 34, 300)
+	particulas(l.position + Vector2(0, -112), l.cor, 34, 300)
 
 func executar_ultimate() -> void:
-	var camada := raiz_ui.get_node_or_null("ult_camada")
+	var camada := conteudo_ui.get_node_or_null("ult_camada")
 	if camada:
 		camada.queue_free()
 	estado_luta = "luta"
@@ -2062,40 +2268,43 @@ func executar_ultimate() -> void:
 		return
 	shake = 16
 	l.circulo.visible = false
+	l.aura.emitting = false
+	l.anel_aura.visible = false
 	tocar("explosao")
 	tocar("vfx_feixe", 0.9)
-	anel_choque(l.position + Vector2(0, -140), l.cor, 260.0)
+	anel_choque(l.position + Vector2(0, -112), l.cor, 235.0)
 	linhas_velocidade(l.position, l.dir, l.cor)
 	l.set_pose(13)
 	l.pose_t = 0.45
 	# feixe grosso + projétil gigante
-	var origem := l.position + Vector2(l.dir * 95, -155 * l.escala)
-	var destino := alvo.position + Vector2(0, -125 * alvo.escala)
-	var feixe := Polygon2D.new()
+	var origem := l.position + Vector2(l.dir * 76, -124 * l.escala)
+	var destino := alvo.position + Vector2(0, -100 * alvo.escala)
 	var dirv := (destino - origem).normalized()
 	var perp := Vector2(-dirv.y, dirv.x)
-	feixe.polygon = PackedVector2Array([origem + perp * 34, destino + perp * 52,
-		destino - perp * 52, origem - perp * 34])
-	feixe.color = Color(l.cor.r, l.cor.g, l.cor.b, 0.55)
-	feixe.z_index = 15
-	mundo.add_child(feixe)
-	fantasmas.append({"no": feixe, "vida": 0.38, "vida_max": 0.38})
-	var nucleo_feixe := Polygon2D.new()
-	nucleo_feixe.polygon = PackedVector2Array([origem + perp * 13, destino + perp * 20,
-		destino - perp * 20, origem - perp * 13])
-	nucleo_feixe.color = Color(1, 1, 1, 0.75)
-	nucleo_feixe.z_index = 16
-	mundo.add_child(nucleo_feixe)
-	fantasmas.append({"no": nucleo_feixe, "vida": 0.38, "vida_max": 0.38})
-	lancar_projetil(l, alvo, l.magia * 2.6, 1020.0, 58.0, l.cor.lightened(0.25), Dados.LUTADORES[l.id][10], true)
+	# 3 camadas: brilho externo largo, corpo colorido, núcleo branco
+	for camada_feixe in [[58.0, 78.0, Color(l.cor.r, l.cor.g, l.cor.b, 0.22), 14],
+			[32.0, 48.0, Color(l.cor.r, l.cor.g, l.cor.b, 0.6), 15],
+			[12.0, 19.0, Color(1, 1, 1, 0.88), 16]]:
+		var feixe := Polygon2D.new()
+		var larg_o: float = camada_feixe[0]
+		var larg_d: float = camada_feixe[1]
+		feixe.polygon = PackedVector2Array([origem + perp * larg_o, destino + perp * larg_d,
+			destino - perp * larg_d, origem - perp * larg_o])
+		feixe.color = camada_feixe[2]
+		feixe.z_index = int(camada_feixe[3])
+		mundo.add_child(feixe)
+		fantasmas.append({"no": feixe, "vida": 0.42, "vida_max": 0.42, "alfa_max": 1.0})
+	explosao_pixel(destino, l.cor, 0.85)
+	anel_choque(destino, l.cor.lightened(0.3), 170.0)
+	lancar_projetil(l, alvo, l.magia * 2.6, 1110.0, 48.0, l.cor.lightened(0.25), Dados.LUTADORES[l.id][10], true)
 	particulas(origem, l.cor, 46, 360)
 
 func lancar_projetil(l: Lutador, alvo: Lutador, dano: float, velocidade: float, raio: float, cor: Color, nome_feitico := "", ult := false, vida := 2.2) -> void:
 	var no := Node2D.new()
-	var centro := l.position + Vector2(l.dir * 92, -150 * l.escala)
+	var centro := l.position + Vector2(l.dir * 74, -120 * l.escala)
 	no.position = centro
 	no.z_index = 12
-	var alvo_pos := alvo.position + Vector2(0, -125 * alvo.escala)
+	var alvo_pos := alvo.position + Vector2(0, -100 * alvo.escala)
 	var dirv := (alvo_pos - centro).normalized()
 	if dirv == Vector2.ZERO:
 		dirv = Vector2(l.dir, 0)
@@ -2146,13 +2355,13 @@ func atualizar_projeteis(delta: float) -> void:
 		no.rotation += delta * 6.0
 		p.vida -= delta
 		var alvo: Lutador = lutadores[1 - int(p.lado)]
-		var acertou: bool = alvo.vivo and no.position.distance_to(alvo.position + Vector2(0, -125 * alvo.escala)) < p.raio + 58.0
+		var acertou: bool = alvo.vivo and no.position.distance_to(alvo.position + Vector2(0, -100 * alvo.escala)) < p.raio + 46.0
 		if acertou:
 			aplicar_dano(alvo, p.dano, lutadores[int(p.lado)], 380.0 if p.ult else 190.0, bool(p.ult))
-			impacto_visual(no.position, p.cor, 90.0 if p.ult else 48.0)
+			impacto_visual(no.position, p.cor, 82.0 if p.ult else 42.0)
 			no.queue_free()
 			projeteis.remove_at(i)
-		elif p.vida <= 0 or no.position.x < -90 or no.position.x > W + 90 or no.position.y > CHAO + 36:
+		elif p.vida <= 0 or no.position.x < arena_min() - 170 or no.position.x > arena_max() + 170 or no.position.y > CHAO + 36:
 			particulas(no.position, p.cor, 9, 170)
 			no.queue_free()
 			projeteis.remove_at(i)
@@ -2172,14 +2381,14 @@ func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float
 	if defendido:
 		dano *= 0.18
 		tocar("defesa", 0.85)
-		particulas(alvo.position + Vector2(0, -135), Color(0.6, 0.9, 1), 16, 240)
-		impacto_visual(alvo.position + Vector2(-atacante.dir * 70, -140), Color(0.6, 0.9, 1), 40.0)
+		particulas(alvo.position + Vector2(0, -108), Color(0.6, 0.9, 1), 16, 240)
+		impacto_visual(alvo.position + Vector2(-atacante.dir * 56, -112), Color(0.6, 0.9, 1), 34.0)
 	else:
 		if forte:
 			falar(alvo, "dor")
-			anel_choque(alvo.position + Vector2(0, -140), atacante.cor, 130.0)
+			anel_choque(alvo.position + Vector2(0, -112), atacante.cor, 112.0)
 		tocar("impacto", 0.9 if forte else 0.75)
-		impacto_visual(alvo.position + Vector2(0, -140 * alvo.escala), atacante.cor, 62.0 if forte else 38.0)
+		impacto_visual(alvo.position + Vector2(0, -112 * alvo.escala), atacante.cor, 54.0 if forte else 33.0)
 	alvo.hp = maxf(0, alvo.hp - dano)
 	alvo.hurt_t = 0.3 if not defendido else 0.1
 	alvo.set_pose(15)
@@ -2192,7 +2401,7 @@ func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float
 	alvo.mana = minf(100, alvo.mana + 4)
 	combo[atacante.lado] += 1
 	combo_t[atacante.lado] = 1.6
-	flutuante(alvo.position + Vector2(-32, -262 * alvo.escala), "-%d" % int(dano),
+	flutuante(alvo.position + Vector2(-32, -214 * alvo.escala), "-%d" % int(dano),
 		Color(0.7, 0.9, 1) if defendido else Color(1, 0.85, 0.35))
 	shake = maxf(shake, clampf(dano / 5.0, 3.0, 15.0))
 	atualizar_hud()
@@ -2230,8 +2439,10 @@ func impacto_visual(pos: Vector2, cor: Color, raio: float) -> void:
 	mundo.add_child(estrela)
 	estrela.scale = Vector2.ONE * 0.4
 	estrela.create_tween().tween_property(estrela, "scale", Vector2.ONE * 1.25, 0.16)
-	fantasmas.append({"no": estrela, "vida": 0.2, "vida_max": 0.2})
+	fantasmas.append({"no": estrela, "vida": 0.2, "vida_max": 0.2, "alfa_max": 0.95})
 	particulas(pos, cor.lightened(0.3), 18, 340)
+	if raio >= 50.0:  # impacto forte: detritos pixel + fumaça
+		explosao_pixel(pos, cor, raio / 82.0)
 
 func flutuante(pos: Vector2, texto: String, cor: Color) -> void:
 	var l := rotulo(texto, 36, cor, pos, mundo)
@@ -2320,7 +2531,7 @@ func assistencia(lado: int) -> void:
 	fantasma.scale = Vector2.ONE * (ALTURA_LUTADOR / folha.get_height()) * 0.92
 	fantasma.modulate.a = 0.78
 	fantasma.flip_h = lado == 1
-	fantasma.position = dono.position + Vector2(-dono.dir * 115, -128)
+	fantasma.position = dono.position + Vector2(-dono.dir * 92, -102)
 	fantasma.z_index = -1
 	mundo.add_child(fantasma)
 	anunciar("Assistência de %s!" % Dados.LUTADORES[aliado_id][0], Color(0.85, 0.95, 1))
@@ -2330,9 +2541,9 @@ func assistencia(lado: int) -> void:
 	falso.lado = lado
 	falso.dir = dono.dir
 	falso.escala = 1.0
-	falso.position = fantasma.position + Vector2(0, 128)
+	falso.position = fantasma.position + Vector2(0, 102)
 	falso.magia = float(Dados.LUTADORES[aliado_id][4])
-	lancar_projetil(falso, alvo, falso.magia * 0.6, 740.0, 15.0, Dados.LUTADORES[aliado_id][7])
+	lancar_projetil(falso, alvo, falso.magia * 0.6, 825.0, 13.0, Dados.LUTADORES[aliado_id][7])
 	falso.free()
 	var tw := fantasma.create_tween()
 	tw.tween_interval(0.7)
@@ -2351,8 +2562,8 @@ func trocar(lado: int) -> void:
 	novo.invuln_t = 0.7
 	novo.set_pose(18)
 	novo.pose_t = 0.45
-	particulas(atual.position + Vector2(0, -130), atual.cor, 30, 300)
-	particulas(novo.position + Vector2(0, -130), novo.cor, 30, 300)
+	particulas(atual.position + Vector2(0, -104), atual.cor, 30, 300)
+	particulas(novo.position + Vector2(0, -104), novo.cor, 30, 300)
 	atual.queue_free()
 	lutadores[lado] = novo
 	hp_atrasado[lado] = 1.0
@@ -2374,7 +2585,7 @@ func atualizar_nome_retrato_hud(lado: int) -> void:
 
 # ---------- K.O. / vitória / derrota ----------
 func ko(perdedor: Lutador, atacante: Lutador) -> void:
-	var camada_ult := raiz_ui.get_node_or_null("ult_camada")
+	var camada_ult := conteudo_ui.get_node_or_null("ult_camada")
 	if camada_ult:
 		camada_ult.queue_free()
 	perdedor.vivo = false
@@ -2394,12 +2605,13 @@ func ko(perdedor: Lutador, atacante: Lutador) -> void:
 	anunciar("💥 K.O.! 💥", Color(1, 0.45, 0.35), true)
 	flash_tela(Color.WHITE, 0.75)
 	falar(perdedor, "derrota")
-	anel_choque(perdedor.position + Vector2(0, -140), Color(1, 0.85, 0.4), 320.0)
+	anel_choque(perdedor.position + Vector2(0, -112), Color(1, 0.85, 0.4), 285.0)
 	tocar("explosao", 0.9)
 	tocar("ko")
 	shake = 17
-	impacto_visual(perdedor.position + Vector2(0, -140), Color(1, 0.8, 0.4), 95.0)
-	particulas(perdedor.position + Vector2(0, -140), Color(1, 0.8, 0.4), 52, 420)
+	impacto_visual(perdedor.position + Vector2(0, -112), Color(1, 0.8, 0.4), 86.0)
+	explosao_pixel(perdedor.position + Vector2(0, -112), Color(1, 0.8, 0.4), 1.25)
+	particulas(perdedor.position + Vector2(0, -112), Color(1, 0.8, 0.4), 52, 420)
 	atacante.set_pose(17)
 	atacante.pose_t = 2.6
 
@@ -2411,7 +2623,7 @@ func atualizar_ko(delta: float, delta_real: float) -> void:
 	var vencedor: Lutador = lutadores[ko_vencedor]
 	if estado_luta == "ko" and not perdedor.vivo:
 		# voo com física + quiques com poeira
-		perdedor.vy += 2250.0 * delta
+		perdedor.vy += 2060.0 * delta
 		perdedor.position.x += perdedor.vx * delta
 		perdedor.position.y += perdedor.vy * delta
 		perdedor.sprite.rotation = clampf(perdedor.vx * 0.0006, -0.5, 0.5) * (1.0 if perdedor.position.y < CHAO else 0.0)
@@ -2430,11 +2642,11 @@ func atualizar_ko(delta: float, delta_real: float) -> void:
 				perdedor.sprite.rotation = 0.0
 				perdedor.set_pose(16)
 				perdedor.estrelas.visible = true
-		perdedor.position.x = clampf(perdedor.position.x, 60, 1220)
+		perdedor.position.x = clampf(perdedor.position.x, arena_min() - 6, arena_max() + 6)
 		ajustar_sombra(perdedor)
 	if perdedor.estrelas.visible:
 		perdedor.estrelas.rotation = sin(tempo_global * 5.0) * 0.22
-		perdedor.estrelas.position.y = -86.0 + sin(tempo_global * 6.0) * 6.0
+		perdedor.estrelas.position.y = -68.0 + sin(tempo_global * 6.0) * 5.0
 	# vencedor comemora + frase
 	if vencedor.vivo:
 		vencedor.pose_t -= delta
@@ -2455,7 +2667,7 @@ func apos_ko() -> void:
 	var lado := perdedor.lado
 	if not bancos[lado].is_empty():
 		var proximo_id: String = bancos[lado].pop_front()
-		var novo := criar_lutador(proximo_id, lado, 330 if lado == 0 else 950)
+		var novo := criar_lutador(proximo_id, lado, entrada_x(lado))
 		novo.mana = 40
 		perdedor.queue_free()
 		lutadores[lado] = novo
@@ -2561,11 +2773,7 @@ func painel_resultado(titulo: String, texto: String, opcoes: Array) -> void:
 		fundo_tela(String(cfg_luta.get("cenario", "patio")), 0.25)
 	else:
 		botoes.clear()
-	var veu := ColorRect.new()
-	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	veu.color = Color(0.02, 0.02, 0.08, 0.45)
-	veu.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	raiz_ui.add_child(veu)
+	veu_largo(conteudo_ui, Color(0.02, 0.02, 0.08, 0.45))
 	painel(Rect2(215, 120, 850, 470))
 	if vencedor_id != "" and vencedor_id in Dados.LUTADORES:
 		var retr := retrato_emoldurado(vencedor_id, Vector2(255, 165), 270, Color(1, 0.85, 0.4))
@@ -2606,13 +2814,13 @@ func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 		var agressao: float = [0.35, 0.55, 0.75, 0.92][dif]
 		if l.mana >= 100 and rng.randf() < agressao:
 			l.ai_acao = "ult"
-		elif adist > 420:
+		elif adist > 465:
 			l.ai_acao = ["aproximar", "aproximar", "dash", "esp1", "carregar", "rajada"][rng.randi() % 6] if rng.randf() < agressao + 0.25 else "carregar"
-		elif adist > 180:
+		elif adist > 156:
 			l.ai_acao = ["aproximar", "esp1", "esp2", "dash", "pulo", "rajada", "sopro"][rng.randi() % 7]
 		else:
 			l.ai_acao = ["atq", "atq", "pesado", "defesa", "recuar", "sopro"][rng.randi() % 6]
-		if alvo.atk_cd > 0.25 and adist < 260 and rng.randf() < [0.1, 0.3, 0.55, 0.8][dif]:
+		if alvo.atk_cd > 0.25 and adist < 228 and rng.randf() < [0.1, 0.3, 0.55, 0.8][dif]:
 			l.ai_acao = "defesa"
 	match l.ai_acao:
 		"aproximar":
@@ -2621,7 +2829,7 @@ func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 		"recuar":
 			ent.esq = dist > 0
 			ent.dir = dist < 0
-			ent.carregar = adist > 320
+			ent.carregar = adist > 355
 		"carregar": ent.carregar = true
 		"defesa": ent.defesa = true
 		"pulo":
@@ -2645,11 +2853,8 @@ func abrir_login_dev() -> void:
 		return
 	var camada := Control.new()
 	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
-	raiz_ui.add_child(camada)
-	var veu := ColorRect.new()
-	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	veu.color = Color(0.01, 0.01, 0.05, 0.78)
-	camada.add_child(veu)
+	conteudo_ui.add_child(camada)
+	veu_largo(camada, Color(0.01, 0.01, 0.05, 0.78))
 	var p := Panel.new()
 	p.position = Vector2(440, 210)
 	p.size = Vector2(400, 300)
@@ -2707,11 +2912,8 @@ func _dev_botao(camada: Control, texto: String, pos: Vector2, acao: Callable, at
 func mostrar_painel_dev() -> void:
 	var camada := Control.new()
 	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
-	raiz_ui.add_child(camada)
-	var veu := ColorRect.new()
-	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
-	veu.color = Color(0.01, 0.01, 0.05, 0.72)
-	camada.add_child(veu)
+	conteudo_ui.add_child(camada)
+	veu_largo(camada, Color(0.01, 0.01, 0.05, 0.72))
 	var p := Panel.new()
 	p.position = Vector2(140, 55)
 	p.size = Vector2(1000, 610)
@@ -2809,7 +3011,7 @@ func mostrar_mp(status := "") -> void:
 	campo_nome.size = Vector2(340, 50)
 	campo_nome.max_length = 16
 	campo_nome.add_theme_font_size_override("font_size", 26)
-	raiz_ui.add_child(campo_nome)
+	conteudo_ui.add_child(campo_nome)
 	rotulo("Personagem:", 24, Color.WHITE, Vector2(380, 232))
 	retrato_emoldurado(String(mp.personagem), Vector2(560, 222), 92)
 	rotulo(Dados.LUTADORES[String(mp.personagem)][0], 24, Color(1, 0.9, 0.55), Vector2(380, 322), null, 520)
@@ -2832,7 +3034,7 @@ func mostrar_mp(status := "") -> void:
 	campo_ip.position = Vector2(650, 442)
 	campo_ip.size = Vector2(210, 66)
 	campo_ip.add_theme_font_size_override("font_size", 24)
-	raiz_ui.add_child(campo_ip)
+	conteudo_ui.add_child(campo_ip)
 	botao("➡ ENTRAR", Rect2(650, 522, 210, 60), func() -> void:
 		_mp_salvar_identidade(campo_nome.text)
 		entrar_sala_mp(campo_ip.text.strip_edges()), Color(0.14, 0.34, 0.55, 0.97), 25)
@@ -2995,7 +3197,7 @@ func mostrar_lobby_mp() -> void:
 	campo.size = Vector2(400, 52)
 	campo.max_length = 80
 	campo.add_theme_font_size_override("font_size", 22)
-	raiz_ui.add_child(campo)
+	conteudo_ui.add_child(campo)
 	botao("Enviar", Rect2(1082, 452, 130, 52), func() -> void: _mp_mandar_chat(campo.text), Color(0.18, 0.14, 0.42, 0.97), 22)
 	var rapidas := ["Boa sorte! 🍀", "Que vença o melhor! ⚔️", "Estou pronto! 🔥"]
 	for i in rapidas.size():

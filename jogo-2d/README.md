@@ -1,4 +1,4 @@
-# Sumarius 2D — Lendas de Hogwarts (v3.2)
+# Sumarius 2D — Lendas de Hogwarts (v3.3)
 
 Jogo de **luta 2D** estilo *Z Legends 3* com personagens de Harry Potter batalháveis,
 feito em Godot 4.3 (OpenGL Compatibility) para Android.
@@ -8,6 +8,26 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
 > cenários) e todos os sons são **originais, gerados por código** — nenhum
 > sprite, áudio ou texto oficial foi copiado. As falas da história e as frases
 > de entrada/vitória foram escritas para este projeto.
+
+## Novidades da v3.3
+
+- **Tela cheia de verdade**: em telas 19.5:9/20:9 o jogo usa a largura toda
+  (sem bordas pretas): menus centralizados, cenário cobrindo tudo, HUD de luta
+  ancorado nas bordas reais e arena mais larga.
+- **Botão 🛠️ ADMIN visível** já na tela inicial (as funções continuam atrás da
+  senha do desenvolvedor).
+- **Personagens menores** (proporção de jogo de luta 2D) com mais cenário
+  visível; alcance, velocidades e IA reajustados.
+- **Gráficos refeitos** (`tools/gerar_graficos_v33.py`): pixel art mais fina e
+  detalhada, olhos anime maiores, cabelo em pontas, cel-shading, cenários
+  vibrantes e VFX de aura/feixe/explosão reforçados.
+- **Sons reais** (`tools/gerar_sons_reais.py`, detalhes em
+  `tools/SONS_LICENCAS.md`): falas inteligíveis em pt-BR geradas com
+  **Piper TTS** (MIT) e vozes **pt_BR-faber-medium**/**pt_BR-cadu-medium**
+  (**CC0**), com pitch/timbre/velocidade variados por personagem; efeitos
+  refeitos por síntese física (impacto com peso, explosão com subgrave,
+  whoosh, sino de bronze, torcida) e música orquestral original em camadas.
+  Nenhum som ou voz de filme/jogo foi usado.
 
 ## O jogo
 
@@ -47,7 +67,8 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
   com frase e tela de resultado com retrato grande e moedas.
 - **IA** em 4 dificuldades (Fácil, Normal, Difícil, Lendário): aproxima,
   ataca, defende, carrega mana, usa sopro, rajada, especial e ultimate.
-- **Sons sintetizados**: música de menu e de batalha em loop, feitiços,
+- **Sons**: falas reais em pt-BR (Piper TTS, vozes CC0), música orquestral
+  de menu e de batalha em loop, feitiços,
   impactos, defesa, ultimate, K.O., moedas e vitória. Volumes nas Configurações.
 
 ## Controles

@@ -5,7 +5,8 @@ Arte desenhada por código (nenhum asset oficial), estilo apresentação
 de jogo de luta 2D: contorno escuro, sombreamento em 3 tons, poses
 expressivas e cenários em 3 camadas para parallax.
 
-Contrato com o jogo (v3.1):
+Contrato com o jogo (v3.1, desenho reforçado na v3.3: olhos anime maiores,
+cabelo em pontas com brilho e capa com mais dobras — ver gerar_graficos_v33.py):
 - Spritesheet: 19 frames de 192x256 (3648x256), ordem POSES abaixo.
 - Retratos: 320x320.
 - Cenários: 1920x1080 em 3 camadas (<id>.png, <id>_mid.png, <id>_fg.png).
@@ -205,14 +206,21 @@ def _hair(ctx, cid, hx, hy, hrx, hry, hair, style, flow):
                    (x+sgn*9+back, hy+length*0.55), (x+sgn*2+back*1.3, hy+length),
                    (x-sgn*6+back, hy+length*0.6)]
             ctx.poly(pts, hair)
+            # ponta afiada na extremidade (mecha anime)
+            ctx.poly([(x-sgn*5+back*1.2, hy+length*0.82),
+                      (x+sgn*3+back*1.45, hy+length+13),
+                      (x+sgn*7+back, hy+length*0.7)], hair)
             ctx.line([(x+sgn*3, hy-hry*0.3), (x+sgn*5+back, hy+length*0.7)], dark, 3)
             ctx.line([(x-sgn*2, hy-hry*0.35), (x-sgn*1+back, hy+length*0.55)], light, 2.5)
+            ctx.line([(x+sgn*6, hy-hry*0.2), (x+sgn*7+back, hy+length*0.6)], light, 2)
     if style in ("messy", "wild"):
         for i in range(9):
             x = hx - hrx + i*(hrx*2/8)
-            h = 13 + (i*7) % 11
-            ctx.poly([(x-5, hy-hry*0.82), (x+2+back, hy-hry*0.82-h),
-                      (x+7, hy-hry*0.78)], hair)
+            h = 19 + (i*7) % 15
+            ctx.poly([(x-6, hy-hry*0.82), (x+2+back, hy-hry*0.82-h),
+                      (x+8, hy-hry*0.78)], hair)
+            ctx.poly([(x-2, hy-hry*0.84), (x+2+back, hy-hry*0.82-h),
+                      (x+4, hy-hry*0.8)], light)
     if style == "slick":
         for i in range(5):
             ctx.arc(hx+back*0.4, hy-hry*0.72, hrx*(1.04-i*0.13), hry*(0.6-i*0.08),
@@ -227,9 +235,10 @@ def _hair(ctx, cid, hx, hy, hrx, hry, hair, style, flow):
     if style not in ("bun",):
         for i in range(6):
             x = hx - hrx*0.85 + i*(hrx*1.7/5)
-            drop = 4 + (i*5) % 8
-            ctx.poly([(x-6, hy-hry*0.98), (x+6, hy-hry*0.98),
+            drop = 8 + (i*5) % 11
+            ctx.poly([(x-6.5, hy-hry*0.98), (x+6.5, hy-hry*0.98),
                       (x+2+back*0.4, hy-hry*0.62+drop)], hair)
+            ctx.line([(x-2, hy-hry*0.95), (x+1+back*0.4, hy-hry*0.68+drop)], light, 1.8)
     # brilho superior + fios
     ctx.arc(hx-3+back*0.4, hy-hry*0.78, hrx*0.86, hry*0.46, 195, 320, light, 4)
     for i in range(5):
@@ -261,14 +270,14 @@ def _face(ctx, cid, hx, hy, hrx, hry, face, hair, style):
     skin = CHARS[cid][0]
     eye_c = EYES.get(cid, (62, 42, 30))
     ex, ey = hrx*0.42, hy - hry*0.02
-    er = 6.2 if cid == "dobby" else 4.6
+    er = 7.6 if cid == "dobby" else 5.8
     brow_c = shade(hair, 0.75) if style not in ("bald", "ears") else shade(skin, 0.7)
     # sobrancelhas
     tilt = {"grit": 5, "shout": 4, "focus": 4, "hurt": -4, "ko": -3}.get(face, 1)
     for sgn in (-1, 1):
         x0, x1 = hx+sgn*(ex-7), hx+sgn*(ex+7)
-        ctx.line([(x0, ey-11+ (tilt if sgn > 0 else tilt)),
-                  (x1, ey-12)], brow_c, 3.4)
+        ctx.line([(x0, ey-13+ (tilt if sgn > 0 else tilt)),
+                  (x1, ey-14)], brow_c, 3.6)
     # olhos
     for sgn in (-1, 1):
         cx = hx + sgn*ex
@@ -280,11 +289,15 @@ def _face(ctx, cid, hx, hy, hrx, hry, face, hair, style):
         elif face == "smile":
             ctx.arc(cx, ey+1, 6, 6, 195, 345, (45,35,35), 3.4)
         else:
-            ctx.ell(cx, ey, er+1.6, er+2.4, (252,250,246))
-            ctx.circ(cx+1.2, ey+0.4, er*0.78, eye_c)
-            ctx.circ(cx+1.2, ey+0.4, er*0.4, (18,14,16))
-            ctx.circ(cx+2.6, ey-1.8, 1.7, (255,255,255))
-            ctx.arc(cx, ey-0.5, er+1.8, er+2.6, 190, 350, (45,35,35), 2.6)
+            # olho anime: branco alto, íris grande em degradê, 2 brilhos, cílio grosso
+            ctx.ell(cx, ey, er+1.7, er+3.6, (252,250,246))
+            ctx.ell(cx+1.2, ey+0.6, er*0.82, er*1.08, shade(eye_c, 0.72))
+            ctx.ell(cx+1.2, ey-0.4, er*0.74, er*0.92, eye_c)
+            ctx.ell(cx+1.2, ey+0.8, er*0.42, er*0.58, (18,14,16))
+            ctx.circ(cx+2.9, ey-2.6, 2.1, (255,255,255))
+            ctx.circ(cx-0.6, ey+2.8, 1.2, (255,255,255))
+            ctx.arc(cx, ey-0.8, er+1.9, er+3.8, 185, 355, (35,26,30), 3.8)
+            ctx.arc(cx, ey+1.2, er+1.4, er+3.0, 25, 155, (120,90,85), 1.8)
     # nariz
     if CHARS[cid][5] == "snake":
         ctx.circ(hx-3.5, hy+hry*0.34, 1.8, shade(skin, 0.62))
@@ -329,10 +342,10 @@ def _accessories(ctx, cid, hx, hy, hrx, hry, robe, accent, acc, handL, pose):
         ey = hy - hry*0.02
         for sgn in (-1, 1):
             cx = hx + sgn*hrx*0.42
-            ctx.arc(cx, ey, 9.5, 9.5, 0, 360, col, 2.6)
-        ctx.line([(hx-hrx*0.42+9, ey-2), (hx+hrx*0.42-9, ey-2)], col, 2.4)
-        ctx.line([(hx-hrx*0.42-9, ey-3), (hx-hrx*0.95, ey-6)], col, 2.2)
-        ctx.line([(hx+hrx*0.42+9, ey-3), (hx+hrx*0.95, ey-6)], col, 2.2)
+            ctx.arc(cx, ey, 11, 11, 0, 360, col, 2.8)
+        ctx.line([(hx-hrx*0.42+11, ey-2), (hx+hrx*0.42-11, ey-2)], col, 2.4)
+        ctx.line([(hx-hrx*0.42-11, ey-3), (hx-hrx*0.95, ey-6)], col, 2.2)
+        ctx.line([(hx+hrx*0.42+11, ey-3), (hx+hrx*0.95, ey-6)], col, 2.2)
     if cid.startswith("harry"):
         ctx.line([(hx-4, hy-hry*0.78), (hx-1, hy-hry*0.52), (hx+3, hy-hry*0.66),
                   (hx+1, hy-hry*0.4)], (185,85,75), 2.6)
@@ -426,9 +439,9 @@ def draw_body(img, cid, pose_name, face_override=None):
               (back_x+20, 106-flow*16)], shade(robe, 0.68))
     ctx.line([(70-flow*14+sway, 92+cape_len*0.88), (88+sway, 92+cape_len),
               (104-flow*8, 92+cape_len*0.8)], shade(accent, 0.75), 4)
-    for i in range(3):
-        ctx.line([(88+i*8, 110), (86+i*10-flow*22, 94+cape_len*0.8)],
-                 shade(robe, 0.45), 3)
+    for i in range(5):
+        ctx.line([(84+i*6, 108), (80+i*8-flow*24, 94+cape_len*0.82)],
+                 shade(robe, 0.42) if i % 2 == 0 else shade(robe, 0.85), 3)
 
     # ---- perna de trás + bota
     trousers = shade(robe, 0.62) if cid != "dobby" else skin
@@ -455,6 +468,10 @@ def draw_body(img, cid, pose_name, face_override=None):
               (70+hem_sway*0.3, hem), (79, 148)], shade(robe, 1.16))
     ctx.poly([(106, 96), (116, 96), (113, 148), (122+hem_sway*0.3, hem),
               (110+hem_sway, hem+4), (104, 150)], shade(robe, 0.74))
+    # faixa diagonal de sombra cel (4º tom) + vivo na lateral
+    ctx.poly([(96, 150), (113, 148), (122+hem_sway*0.3, hem),
+              (108+hem_sway, hem+6), (100+hem_sway*0.6, 176)], shade(robe, 0.62))
+    ctx.line([(78, 100), (74+hem_sway*0.3, hem-6)], shade(accent, 0.95), 3)
     # dobras
     for i, fx_ in enumerate((84, 92, 101, 109)):
         ctx.line([(fx_, 152), (fx_+hem_sway*(0.7+0.1*i), hem-4)],
