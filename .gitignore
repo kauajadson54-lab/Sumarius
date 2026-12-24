@@ -1,0 +1,22 @@
+# Godot 4
+.godot/
+export_presets.cfg
+*.tmp
+
+# Builds / pacotes Android
+*.apk
+*.aab
+builds/
+android/
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Segredos — nunca commitar
+*.keystore
+*.jks
+.env
+.env.*

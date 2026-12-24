@@ -1,0 +1,35 @@
+; Engine configuration file.
+; Sumarius — RPG de ação de magia (Godot 4.x)
+; Renderizador "Mobile" = Vulkan no Android (Metal no iOS).
+; It's best to edit this file using the editor UI and not directly.
+
+config_version=5
+
+[application]
+
+config/name="Sumarius"
+config/description="RPG de ação de magia em terceira pessoa: honra, grimório, dominação de áreas e multiplayer."
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.3", "Mobile")
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation="landscape"
+
+[physics]
+
+common/physics_ticks_per_second=60
+
+[rendering]
+
+renderer/rendering_method="mobile"
+renderer/rendering_method.mobile="mobile"
+textures/vram_compression/import_etc2_astc=true
+anti_aliasing/quality/msaa_3d=2
+environment/defaults/default_clear_color=Color(0.16, 0.3, 0.62, 1)
+scaling_3d/mode="bilinear"
