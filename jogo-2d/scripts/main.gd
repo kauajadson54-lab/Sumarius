@@ -1,10 +1,14 @@
 extends Node2D
-## Sumarius 2D — luta estilo Z Legends 3 com personagens de Harry Potter.
+## Sumarius 2D v3.1 — luta estilo Z Legends 3 com personagens de Harry Potter.
 ## Jogo de fã, não comercial e não oficial. Arte e sons originais por código.
+## Spritesheet novo: 19 frames de 192x256 (0 idle, 1 idle2, 2-5 andar, 6 pulo,
+## 7 dash, 8/9/10 combo, 11 pesado, 12 cast, 13 ultimate, 14 defesa, 15 hurt,
+## 16 K.O., 17 vitória, 18 entrada). Folhas antigas (8 frames) têm fallback.
 const Dados = preload("res://scripts/data.gd")
 const W := 1280.0
 const H := 720.0
 const CHAO := 605.0
+const ALTURA_LUTADOR := 315.0  # altura na tela p/ escala 1.0 (personagem grande)
 
 var save := {"moedas": 500, "desbloqueados": ["harry", "ron"], "historia": 0,
 	"musica": 0.7, "sfx": 0.9, "dificuldade": 1, "vitorias": 0}
@@ -17,35 +21,117 @@ var musica_player: AudioStreamPlayer
 var sfx_players: Array = []
 var sfx_idx := 0
 var rng := RandomNumberGenerator.new()
+var tempo_global := 0.0
+var anim_ui: Array = []        # sprites idle animados fora da luta (menu/seleção/loja)
 
-# seleção
+# seleção / loja
 var modo_sel := "livre"
 var tamanho_time := 1
 var time_sel: Array = ["harry"]
 var cenario_sel := "patio"
+var foco_sel := "harry"
+var foco_loja := "hermione"
 
 # batalha
 var lutadores: Array = []          # [jogador ativo, inimigo ativo]
 var bancos: Array = [[], []]       # ids restantes de cada lado
 var projeteis: Array = []
 var flutuantes: Array = []
-var estado_luta := ""
+var baloes: Array = []
+var fantasmas: Array = []          # afterimages do dash / flashes de impacto
+var estado_luta := ""              # vs, entrada, prontos, luta, ult, ko, celebracao, fim
 var tempo_luta := 99.0
-var intro_t := 0.0
+var vs_t := 0.0
+var vs_camada: Control
+var entrada_t := 0.0
+var entrada_fase := 0
+var entrada_rapida_lado := -1
 var ko_t := 0.0
+var ko_vencedor := 0
+var ko_por_tempo := false
+var vencedor_id := ""
 var ult_t := 0.0
 var ult_pendente := {}
 var shake := 0.0
+var hitstop_t := 0.0
 var combo := [0, 0]
 var combo_t := [0.0, 0.0]
+var combo_mostrado := [0, 0]
 var botoes := {}
+var botoes_ui := {}
 var cfg_luta := {}
 var assist_t := [5.0, 7.0]
 var tag_cd := 0.0
 var hud := {}
+var hp_atrasado := [1.0, 1.0]
+var hp_atraso_t := [0.0, 0.0]
 var anuncio: Label
 var fundo: Sprite2D
+var fundo_mid: Sprite2D
+var fundo_fg: Sprite2D
 var resultado_moedas := 0
+var pausado := false
+var pausa_camada: Control
+
+class BarraChanfrada:
+	extends Control
+	var frac := 1.0
+	var frac_atrasada := 1.0
+	var cor := Color(0.35, 0.9, 0.4)
+	var invertida := false
+	var segmentada := false   # mana em blocos
+	var brilho := 0.0         # 0..1 pulso quando cheia (ultimate pronta)
+	func _poly(x0: float, x1: float, y0: float, y1: float, incl: float) -> PackedVector2Array:
+		return PackedVector2Array([Vector2(x0 + incl, y0), Vector2(x1 + incl, y0),
+			Vector2(x1, y1), Vector2(x0, y1)])
+	func _draw() -> void:
+		var incl := 16.0 if not invertida else -16.0
+		var w := size.x - 18.0
+		var h := size.y
+		# moldura escura chanfrada
+		draw_colored_polygon(_poly(2, w + 2, 0, h, incl), Color(0.04, 0.03, 0.1, 0.92))
+		var ix := 5.0
+		var iy := 4.0
+		var iw := w - 6.0
+		var ih := h - 8.0
+		if segmentada:
+			var blocos := 5
+			var bw := iw / blocos
+			for i in blocos:
+				var cheio := clampf(frac * blocos - i, 0.0, 1.0)
+				var bx := ix + i * bw
+				if invertida:
+					bx = ix + iw - (i + 1) * bw
+				draw_colored_polygon(_poly(bx + 1, bx + bw - 3, iy, iy + ih, incl * 0.55),
+					Color(0.1, 0.12, 0.22, 0.95))
+				if cheio > 0.0:
+					var c := cor.lightened(brilho * 0.55)
+					var fw := (bw - 4.0) * cheio
+					var fx := bx + 1.0 if not invertida else bx + bw - 3.0 - fw
+					draw_colored_polygon(_poly(fx, fx + fw, iy, iy + ih, incl * 0.55), c)
+		else:
+			# segmento branco do dano atrasado
+			if frac_atrasada > frac:
+				var aw := iw * frac_atrasada
+				var ax := ix if not invertida else ix + iw - aw
+				draw_colored_polygon(_poly(ax, ax + aw, iy, iy + ih, incl * 0.8),
+					Color(1, 1, 1, 0.9))
+			var fw2 := iw * clampf(frac, 0.0, 1.0)
+			if fw2 > 1.0:
+				var fx2 := ix if not invertida else ix + iw - fw2
+				var c2 := cor
+				if frac < 0.28:
+					c2 = Color(0.95, 0.25, 0.2)
+				elif frac < 0.55:
+					c2 = Color(0.98, 0.75, 0.25)
+				draw_colored_polygon(_poly(fx2, fx2 + fw2, iy, iy + ih, incl * 0.8), c2)
+				# brilho superior
+				draw_colored_polygon(_poly(fx2, fx2 + fw2, iy, iy + ih * 0.38, incl * 0.8),
+					Color(1, 1, 1, 0.28))
+		# contorno dourado
+		var contorno := _poly(2, w + 2, 0, h, incl)
+		contorno.append(contorno[0])
+		draw_polyline(contorno, Color(0.95, 0.78, 0.38, 0.95), 2.5)
 
 class Lutador:
 	extends Node2D
@@ -60,6 +146,7 @@ class Lutador:
 	var escala := 1.0
 	var cor := Color.WHITE
 	var dir := 1
+	var vx := 0.0
 	var vy := 0.0
 	var pulos := 0
 	var lado := 0
@@ -68,21 +155,51 @@ class Lutador:
 	var carregando := false
 	var dash_t := 0.0
 	var dash_dir := 1
+	var fantasma_t := 0.0
 	var atk_cd := 0.0
+	var sopro_cd := 0.0
+	var rajada_t := 0.0
+	var combo_idx := 0
 	var hurt_t := 0.0
+	var invuln_t := 0.0
 	var pose_t := 0.0
 	var pose := 0
+	var andar_t := 0.0
+	var idle_t := 0.0
+	var poeira_t := 0.0
 	var ai_t := 0.0
 	var ai_acao := "parado"
 	var vivo := true
+	var quicou := 0
+	var entrada_tipo := "aparatar"
+	var entrada_de := Vector2.ZERO
+	var entrada_para := Vector2.ZERO
+	var entrada_atraso := 0.0
+	var entrada_dur := 1.0
+	var entrada_p := 0.0
+	var entrada_frase_feita := false
+	var frame_w := 192.0
+	var frame_h := 256.0
+	var folha_nova := true
+	var escala_sprite := 1.0
+	var base_sprite_y := -135.0
 	var sprite: Sprite2D
+	var sombra: Polygon2D
 	var escudo: Polygon2D
 	var aura: CPUParticles2D
+	var anel_aura: Polygon2D
+	var vassoura: Polygon2D
+	var estrelas: Label
 	func set_pose(p: int) -> void:
 		pose = p
-		if sprite:
-			sprite.region_rect = Rect2(p * 96, 0, 96, 128)
-			sprite.flip_h = dir < 0
+		if not sprite:
+			return
+		var idx := p
+		if not folha_nova:
+			# folha antiga de 8 poses: 0 idle, 1-2 andar, 3 pulo, 4 atk, 5 cast, 6 hurt, 7 ko
+			idx = [0, 0, 1, 2, 1, 2, 3, 1, 4, 4, 4, 4, 5, 5, 0, 6, 7, 5, 5][clampi(p, 0, 18)]
+		sprite.region_rect = Rect2(idx * frame_w, 0, frame_w, frame_h)
+		sprite.flip_h = dir < 0
 
 func _ready() -> void:
 	rng.randomize()
@@ -97,7 +214,7 @@ func _ready() -> void:
 	ui.add_child(raiz_ui)
 	musica_player = AudioStreamPlayer.new()
 	add_child(musica_player)
-	for i in 10:
+	for i in 12:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		sfx_players.append(p)
@@ -108,6 +225,11 @@ func tex(caminho: String) -> Texture2D:
 	if not tex_cache.has(caminho):
 		tex_cache[caminho] = load(caminho)
 	return tex_cache[caminho]
+
+func tex_se_existir(caminho: String) -> Texture2D:
+	if not ResourceLoader.exists(caminho):
+		return null
+	return tex(caminho)
 
 func tocar(nome: String, vol := 1.0) -> void:
 	var p: AudioStreamPlayer = sfx_players[sfx_idx]
@@ -147,9 +269,23 @@ func limpar() -> void:
 	lutadores.clear()
 	projeteis.clear()
 	flutuantes.clear()
+	baloes.clear()
+	fantasmas.clear()
+	anim_ui.clear()
 	hud.clear()
+	botoes.clear()
+	botoes_ui.clear()
 	estado_luta = ""
+	pausado = false
+	pausa_camada = null
+	vs_camada = null
+	fundo = null
+	fundo_mid = null
+	fundo_fg = null
+	hitstop_t = 0.0
+	shake = 0.0
 	Engine.time_scale = 1.0
+	mundo.position = Vector2.ZERO
 
 func rotulo(texto: String, tamanho: int, cor: Color, pos: Vector2, pai: Node = null, largura := 0.0) -> Label:
 	var l := Label.new()
@@ -159,48 +295,60 @@ func rotulo(texto: String, tamanho: int, cor: Color, pos: Vector2, pai: Node = n
 	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	l.add_theme_constant_override("shadow_offset_x", 2)
 	l.add_theme_constant_override("shadow_offset_y", 2)
+	l.add_theme_color_override("font_outline_color", Color(0.05, 0.03, 0.1, 0.9))
+	l.add_theme_constant_override("outline_size", maxi(2, tamanho / 9))
 	l.position = pos
 	if largura > 0:
-		l.size = Vector2(largura, tamanho * 1.6)
+		l.size = Vector2(largura, tamanho * 1.7)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	(pai if pai else raiz_ui).add_child(l)
 	return l
 
-func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0.32, 0.95), fonte := 26) -> Button:
+func estilo_caixa(cor: Color, raio := 16, borda := Color(0.92, 0.76, 0.36), largura_borda := 3) -> StyleBoxFlat:
+	var e := StyleBoxFlat.new()
+	e.bg_color = cor
+	e.border_color = borda
+	e.set_border_width_all(largura_borda)
+	e.set_corner_radius_all(raio)
+	e.shadow_color = Color(0, 0, 0, 0.45)
+	e.shadow_size = 6
+	e.shadow_offset = Vector2(0, 3)
+	return e
+
+func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0.36, 0.95), fonte := 26) -> Button:
 	var b := Button.new()
 	b.text = texto
 	b.position = ret.position
 	b.size = ret.size
+	b.pivot_offset = ret.size / 2.0
+	b.clip_text = true
 	b.add_theme_font_size_override("font_size", fonte)
-	b.add_theme_color_override("font_color", Color(1, 0.95, 0.85))
-	var estilo := StyleBoxFlat.new()
-	estilo.bg_color = cor
-	estilo.border_color = Color(0.9, 0.75, 0.35)
-	estilo.set_border_width_all(3)
-	estilo.set_corner_radius_all(14)
-	b.add_theme_stylebox_override("normal", estilo)
-	var estilo2 := estilo.duplicate()
-	estilo2.bg_color = cor.lightened(0.25)
-	b.add_theme_stylebox_override("hover", estilo2)
-	b.add_theme_stylebox_override("pressed", estilo2)
+	b.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
+	b.add_theme_color_override("font_hover_color", Color.WHITE)
+	b.add_theme_color_override("font_pressed_color", Color(1, 0.9, 0.6))
+	b.add_theme_stylebox_override("normal", estilo_caixa(cor))
+	b.add_theme_stylebox_override("hover", estilo_caixa(cor.lightened(0.22)))
+	b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.38), 16, Color(1, 0.9, 0.5), 4))
+	b.add_theme_stylebox_override("focus", estilo_caixa(Color(0, 0, 0, 0), 16, Color(1, 0.9, 0.5, 0.7), 2))
+	b.mouse_entered.connect(func() -> void:
+		if is_instance_valid(b):
+			b.create_tween().tween_property(b, "scale", Vector2.ONE * 1.035, 0.12))
+	b.mouse_exited.connect(func() -> void:
+		if is_instance_valid(b):
+			b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.12))
 	b.pressed.connect(func() -> void:
 		tocar("clique", 0.7)
 		acao.call())
 	raiz_ui.add_child(b)
 	return b
 
-func painel(ret: Rect2, cor := Color(0.08, 0.06, 0.18, 0.88)) -> Panel:
+func painel(ret: Rect2, cor := Color(0.08, 0.06, 0.2, 0.9), pai: Node = null) -> Panel:
 	var p := Panel.new()
 	p.position = ret.position
 	p.size = ret.size
-	var e := StyleBoxFlat.new()
-	e.bg_color = cor
-	e.border_color = Color(0.9, 0.75, 0.35, 0.9)
-	e.set_border_width_all(3)
-	e.set_corner_radius_all(18)
-	p.add_theme_stylebox_override("panel", e)
-	raiz_ui.add_child(p)
+	p.add_theme_stylebox_override("panel", estilo_caixa(cor, 20, Color(0.92, 0.76, 0.36, 0.9), 3))
+	(pai if pai else raiz_ui).add_child(p)
 	return p
 
 func fundo_tela(cenario: String, escurecer := 0.25) -> void:
@@ -208,46 +356,143 @@ func fundo_tela(cenario: String, escurecer := 0.25) -> void:
 	tr.texture = tex("res://assets/stages/" + cenario + ".png")
 	tr.set_anchors_preset(Control.PRESET_FULL_RECT)
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	tr.modulate = Color(1 - escurecer, 1 - escurecer, 1 - escurecer)
 	raiz_ui.add_child(tr)
+	# véu escuro embaixo p/ destacar botões
+	var veu := ColorRect.new()
+	veu.position = Vector2(0, H * 0.55)
+	veu.size = Vector2(W, H * 0.45)
+	veu.color = Color(0.03, 0.02, 0.09, 0.42)
+	veu.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	raiz_ui.add_child(veu)
 
 func retrato(id: String, pos: Vector2, tam: float, pai: Node = null) -> TextureRect:
 	var tr := TextureRect.new()
 	tr.texture = tex("res://assets/portraits/" + id + ".png")
-	tr.position = pos
-	tr.size = Vector2(tam, tam)
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.position = pos
+	tr.size = Vector2(tam, tam)
+	tr.custom_minimum_size = Vector2(tam, tam)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	(pai if pai else raiz_ui).add_child(tr)
+	return tr
+
+func retrato_emoldurado(id: String, pos: Vector2, tam: float, cor_borda := Color(0.95, 0.78, 0.38), pai: Node = null) -> Control:
+	var caixa := Control.new()
+	caixa.position = pos
+	caixa.size = Vector2(tam, tam)
+	caixa.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(pai if pai else raiz_ui).add_child(caixa)
+	var moldura := Panel.new()
+	moldura.position = Vector2(-4, -4)
+	moldura.size = Vector2(tam + 8, tam + 8)
+	moldura.add_theme_stylebox_override("panel", estilo_caixa(Color(0.05, 0.04, 0.12, 0.95), 12, cor_borda, 3))
+	moldura.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	caixa.add_child(moldura)
+	var tr := retrato(id, Vector2.ZERO, tam, caixa)
+	caixa.set_meta("retrato", tr)
+	return caixa
+
+## Sprite grande animado (idle 0/1) em telas de menu/seleção/loja/resultado.
+func sprite_ui(id: String, pos: Vector2, altura: float, virado := false, pai: Node = null) -> TextureRect:
+	var folha := tex("res://assets/sprites/" + id + ".png")
+	var nova := folha.get_width() >= 3000
+	var fw := folha.get_width() / (19.0 if nova else 8.0)
+	var fh := float(folha.get_height())
+	var atlas := AtlasTexture.new()
+	atlas.atlas = folha
+	atlas.region = Rect2(0, 0, fw, fh)
+	var tr := TextureRect.new()
+	tr.texture = atlas
+	tr.size = Vector2(altura * fw / fh, altura)
+	tr.position = pos
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.flip_h = virado
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	(pai if pai else raiz_ui).add_child(tr)
+	anim_ui.append({"no": tr, "atlas": atlas, "fw": fw, "fh": fh, "nova": nova,
+		"base_y": pos.y, "t": rng.randf() * 0.5, "fase": rng.randf() * TAU})
 	return tr
 
 func desbloqueado(id: String) -> bool:
 	return id in save.desbloqueados
+
+func frase(id: String, tipo: int) -> String:
+	# tipo: 0 entrada, 1 vitória
+	if Dados.FRASES.has(id):
+		return Dados.FRASES[id][tipo]
+	return Dados.FRASES_PADRAO[tipo]
+
+func tipo_entrada(id: String) -> String:
+	return Dados.ENTRADAS.get(id, "aparatar")
+
+func barra_stat(pos: Vector2, rot: String, frac: float, cor: Color, largura := 250.0) -> void:
+	rotulo(rot, 20, Color(0.95, 0.92, 1), pos)
+	var fundo_b := Panel.new()
+	fundo_b.position = pos + Vector2(112, 2)
+	fundo_b.size = Vector2(largura, 20)
+	fundo_b.add_theme_stylebox_override("panel", estilo_caixa(Color(0.05, 0.04, 0.12, 0.9), 8, Color(0.9, 0.75, 0.35, 0.6), 2))
+	raiz_ui.add_child(fundo_b)
+	var frente := Panel.new()
+	frente.position = pos + Vector2(114, 4)
+	frente.size = Vector2(maxf(6.0, (largura - 4.0) * clampf(frac, 0.0, 1.0)), 16)
+	frente.add_theme_stylebox_override("panel", estilo_caixa(cor, 7, Color(0, 0, 0, 0), 0))
+	raiz_ui.add_child(frente)
+
+func stats_personagem(id: String, pos: Vector2, largura := 250.0) -> void:
+	var d: Array = Dados.LUTADORES[id]
+	barra_stat(pos, "⚔ Poder", float(d[3]) / 80.0, Color(0.95, 0.45, 0.3), largura)
+	barra_stat(pos + Vector2(0, 36), "❤ Vida", float(d[1]) / 850.0, Color(0.4, 0.9, 0.45), largura)
+	barra_stat(pos + Vector2(0, 72), "✨ Magia", float(d[4]) / 100.0, Color(0.45, 0.65, 1.0), largura)
+	barra_stat(pos + Vector2(0, 108), "💨 Veloc.", (float(d[2]) - 230.0) / 200.0, Color(0.95, 0.85, 0.35), largura)
+
+func feiticos_texto(id: String) -> String:
+	var d: Array = Dados.LUTADORES[id]
+	return "✨ Z (30 mana): %s\n🔮 Z+ (45 mana): %s\n⚡ ULTIMATE: %s" % [d[8], d[9], d[10]]
 
 # ---------- menu ----------
 func mostrar_menu() -> void:
 	limpar()
 	tela = "menu"
 	tocar_musica("musica_menu")
-	fundo_tela("lago", 0.15)
-	rotulo("SUMARIUS 2D", 84, Color(1, 0.85, 0.4), Vector2(240, 36), null, 800)
-	rotulo("Lendas de Hogwarts — duelos de bruxos", 30, Color(0.95, 0.9, 1), Vector2(240, 132), null, 800)
-	rotulo("🪙 %d moedas   •   🏆 %d vitórias" % [int(save.moedas), int(save.vitorias)], 26, Color(1, 0.9, 0.55), Vector2(340, 178), null, 600)
+	fundo_tela("lago", 0.12)
+	# personagens grandes em idle dos dois lados
+	sprite_ui("harry", Vector2(28, 300), 380)
+	sprite_ui("hermione", Vector2(215, 420), 260)
+	sprite_ui("voldemort", Vector2(968, 300), 380, true)
+	sprite_ui("dumbledore", Vector2(812, 420), 260, true)
+	# logo animado (pulso + brilho)
+	var logo := rotulo("⚡ SUMARIUS 2D ⚡", 86, Color(1, 0.85, 0.4), Vector2(190, 26), null, 900)
+	logo.size = Vector2(900, 110)
+	logo.pivot_offset = Vector2(450, 55)
+	var tw := logo.create_tween().set_loops()
+	tw.tween_property(logo, "scale", Vector2.ONE * 1.045, 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.parallel().tween_property(logo, "modulate", Color(1.18, 1.1, 0.85), 0.9)
+	tw.tween_property(logo, "scale", Vector2.ONE, 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.parallel().tween_property(logo, "modulate", Color.WHITE, 0.9)
+	rotulo("Lendas de Hogwarts — duelos de bruxos", 30, Color(0.96, 0.92, 1), Vector2(290, 138), null, 700)
+	painel(Rect2(420, 180, 440, 46), Color(0.06, 0.05, 0.16, 0.85))
+	rotulo("🪙 %d moedas   •   🏆 %d vitórias" % [int(save.moedas), int(save.vitorias)], 25, Color(1, 0.9, 0.55), Vector2(420, 188), null, 440)
+	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(415, 240, 450, 86), func() -> void:
+		modo_sel = "livre"
+		mostrar_selecao(), Color(0.62, 0.16, 0.14, 0.97), 36)
+	var tw2 := batalha.create_tween().set_loops()
+	tw2.tween_property(batalha, "scale", Vector2.ONE * 1.03, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw2.tween_property(batalha, "scale", Vector2.ONE, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	var modos := [
-		["⚔️ BATALHA LIVRE", "livre"], ["📖 HISTÓRIA", "historia"], ["♾️ SOBREVIVÊNCIA", "sobrevivencia"],
-		["🏆 TORNEIO", "torneio"], ["🎯 TREINO", "treino"], ["🛒 LOJA DE PERSONAGENS", "loja"],
-		["⚙️ CONFIGURAÇÕES", "config"],
+		["📖 HISTÓRIA", "historia"], ["♾️ SOBREVIVÊNCIA", "sobrevivencia"],
+		["🏆 TORNEIO", "torneio"], ["🎯 TREINO", "treino"],
+		["🛒 LOJA", "loja"], ["⚙️ CONFIGURAÇÕES", "config"],
 	]
 	for i in modos.size():
 		var m: Array = modos[i]
 		var col := i % 2
 		var lin := i / 2
-		var x := 250.0 + col * 410.0
-		var y := 240.0 + lin * 92.0
-		if i == modos.size() - 1:
-			x = 455.0
-		botao(m[0], Rect2(x, y, 380, 76), func() -> void:
+		botao(m[0], Rect2(415 + col * 232, 342 + lin * 84, 218, 70), func() -> void:
 			modo_sel = m[1]
 			if m[1] == "loja":
 				mostrar_loja()
@@ -256,22 +501,23 @@ func mostrar_menu() -> void:
 			elif m[1] == "historia":
 				mostrar_historia()
 			else:
-				mostrar_selecao())
-	rotulo("Jogo de fã, não comercial e não oficial. Arte e sons originais.", 19, Color(0.85, 0.85, 0.95, 0.9), Vector2(240, 678), null, 800)
+				mostrar_selecao(), Color(0.16, 0.12, 0.38, 0.95), 20 if m[0].length() > 15 else 23)
+	rotulo("Jogo de fã, não comercial e não oficial. Arte e sons originais gerados por código.", 19, Color(0.88, 0.88, 0.96, 0.95), Vector2(240, 682), null, 800)
 
-# ---------- seleção ----------
+# ---------- seleção estilo Z Legends ----------
 func mostrar_selecao() -> void:
 	limpar()
 	tela = "selecao"
 	fundo_tela("salao", 0.35)
-	var titulos := {"livre": "BATALHA LIVRE", "sobrevivencia": "SOBREVIVÊNCIA", "torneio": "TORNEIO", "treino": "TREINO"}
-	rotulo(titulos.get(modo_sel, "BATALHA"), 44, Color(1, 0.85, 0.4), Vector2(40, 14))
-	rotulo("🪙 %d" % int(save.moedas), 30, Color(1, 0.9, 0.55), Vector2(1120, 20))
+	var titulos := {"livre": "⚔️ ESCOLHA SEU BRUXO", "sobrevivencia": "♾️ SOBREVIVÊNCIA", "torneio": "🏆 TORNEIO", "treino": "🎯 TREINO"}
+	rotulo(titulos.get(modo_sel, "BATALHA"), 42, Color(1, 0.85, 0.4), Vector2(30, 12))
+	rotulo("🪙 %d" % int(save.moedas), 30, Color(1, 0.9, 0.55), Vector2(1000, 18))
+	botao("⬅ Menu", Rect2(1120, 12, 135, 52), func() -> void: mostrar_menu(), Color(0.16, 0.12, 0.36, 0.95), 22)
 	if modo_sel == "livre":
 		for i in 3:
 			var n := i + 1
-			var cor := Color(0.55, 0.35, 0.1, 0.95) if tamanho_time == n else Color(0.16, 0.12, 0.32, 0.95)
-			botao("%dv%d" % [n, n], Rect2(430 + i * 120, 16, 105, 52), func() -> void:
+			var cor := Color(0.62, 0.4, 0.1, 0.97) if tamanho_time == n else Color(0.16, 0.12, 0.36, 0.95)
+			botao("%dv%d" % [n, n], Rect2(560 + i * 108, 14, 96, 52), func() -> void:
 				tamanho_time = n
 				while time_sel.size() > n:
 					time_sel.pop_back()
@@ -280,56 +526,156 @@ func mostrar_selecao() -> void:
 		tamanho_time = 1
 		while time_sel.size() > 1:
 			time_sel.pop_back()
-	rotulo("Escolha %d lutador(es) do seu time:" % tamanho_time, 24, Color.WHITE, Vector2(40, 76))
-	grade_personagens(Rect2(30, 112, 860, 470), func(id: String) -> void:
-		if not desbloqueado(id):
-			mostrar_loja()
-			return
-		if id in time_sel:
-			if time_sel.size() > 1:
-				time_sel.erase(id)
-		elif time_sel.size() < tamanho_time:
-			time_sel.append(id)
-		else:
-			time_sel[time_sel.size() - 1] = id
+	if not foco_sel in Dados.LUTADORES:
+		foco_sel = time_sel[0]
+	# grade à esquerda
+	grade_personagens(Rect2(22, 82, 562, 522), foco_sel, func(id: String) -> void:
+		foco_sel = id
+		if desbloqueado(id):
+			if id in time_sel:
+				if time_sel.size() > 1:
+					time_sel.erase(id)
+			elif time_sel.size() < tamanho_time:
+				time_sel.append(id)
+			else:
+				time_sel[time_sel.size() - 1] = id
 		mostrar_selecao())
-	# painel lateral: time + cenário + lutar
-	painel(Rect2(915, 112, 335, 470))
-	rotulo("SEU TIME", 26, Color(1, 0.85, 0.4), Vector2(935, 122), null, 295)
-	for i in time_sel.size():
-		var id: String = time_sel[i]
-		retrato(id, Vector2(935 + i * 105, 158), 95)
-		rotulo(Dados.LUTADORES[id][0], 16, Color.WHITE, Vector2(925 + i * 105, 256), null, 115)
-	rotulo("CENÁRIO", 24, Color(1, 0.85, 0.4), Vector2(935, 300), null, 295)
+	# prévia grande à direita
+	painel(Rect2(600, 82, 658, 404))
+	preview_personagem(foco_sel, Vector2(618, 96), true)
+	# time escolhido dentro do painel
+	rotulo("SEU TIME:", 20, Color(1, 0.85, 0.4), Vector2(892, 428))
+	for i in tamanho_time:
+		var px := 1004.0 + i * 76.0
+		if i < time_sel.size():
+			retrato_emoldurado(time_sel[i], Vector2(px, 420), 58, Color(0.95, 0.78, 0.38))
+		else:
+			painel(Rect2(px, 420, 58, 58), Color(0.05, 0.04, 0.12, 0.7))
+			rotulo("?", 32, Color(0.8, 0.8, 0.9), Vector2(px, 430), null, 58)
+	# miniaturas de cenário
+	painel(Rect2(600, 498, 658, 106))
+	rotulo("CENÁRIO: %s" % Dados.CENARIOS[cenario_sel], 21, Color(1, 0.85, 0.4), Vector2(618, 504))
 	var cids := Dados.CENARIOS.keys()
 	for i in cids.size():
 		var cid: String = cids[i]
-		var cor := Color(0.55, 0.35, 0.1, 0.95) if cenario_sel == cid else Color(0.2, 0.16, 0.4, 0.95)
-		botao(Dados.CENARIOS[cid], Rect2(930 + (i % 2) * 162, 338 + (i / 2) * 56, 155, 48),
-			func() -> void:
-				cenario_sel = cid
-				mostrar_selecao(), cor, 15)
-	botao("⚔️ LUTAR!", Rect2(935, 600, 295, 80), func() -> void: iniciar_modo(), Color(0.6, 0.15, 0.15, 0.97), 36)
-	botao("⬅ Voltar", Rect2(40, 620, 200, 62), func() -> void: mostrar_menu())
+		var tx := 618.0 + i * 79.0
+		if cenario_sel == cid:
+			var mold := Panel.new()
+			mold.position = Vector2(tx - 3, 533)
+			mold.size = Vector2(76, 60)
+			mold.add_theme_stylebox_override("panel", estilo_caixa(Color(0.6, 0.42, 0.08, 1), 8, Color(1, 0.88, 0.45), 4))
+			raiz_ui.add_child(mold)
+		var tb := TextureButton.new()
+		tb.texture_normal = tex("res://assets/stages/" + cid + ".png")
+		tb.ignore_texture_size = true
+		tb.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_COVERED
+		tb.position = Vector2(tx, 536)
+		tb.size = Vector2(70, 54)
+		tb.pressed.connect(func() -> void:
+			tocar("clique", 0.6)
+			cenario_sel = cid
+			mostrar_selecao())
+		raiz_ui.add_child(tb)
+	# rodapé: dificuldade (popup) + lutar
+	if modo_sel != "treino":
+		var difs := ["Fácil", "Normal", "Difícil", "Lendário"]
+		botao("🎚 Dificuldade: %s ▾" % difs[int(save.dificuldade)], Rect2(600, 620, 320, 82),
+			func() -> void: popup_dificuldade(), Color(0.2, 0.16, 0.44, 0.97), 25)
+	else:
+		rotulo("🎯 O boneco de treino não ataca e regenera vida.", 21, Color.WHITE, Vector2(600, 648))
+	var lutar := botao("⚔️ LUTAR!", Rect2(938, 620, 320, 82), func() -> void: iniciar_modo(), Color(0.62, 0.15, 0.14, 0.98), 40)
+	var tw := lutar.create_tween().set_loops()
+	tw.tween_property(lutar, "scale", Vector2.ONE * 1.03, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_property(lutar, "scale", Vector2.ONE, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	rotulo("Toque num bruxo para ver e escolher. Cadeado = comprar na Loja.", 20, Color(0.92, 0.92, 1), Vector2(30, 650))
 
-func grade_personagens(area: Rect2, ao_clicar: Callable) -> void:
-	var cols := 7
+func preview_personagem(id: String, pos: Vector2, na_selecao: bool) -> void:
+	var d: Array = Dados.LUTADORES[id]
+	var spr := sprite_ui(id, pos, 300)
+	if na_selecao and not desbloqueado(id):
+		spr.modulate = Color(0.45, 0.45, 0.55)
+	var nx := pos.x + 248.0
+	rotulo(d[0], 36, Color(1, 0.88, 0.45), Vector2(nx, pos.y), null, 380)
+	stats_personagem(id, Vector2(nx, pos.y + 58), 238.0)
+	var feit := rotulo(feiticos_texto(id), 21, Color(0.94, 0.94, 1), Vector2(nx, pos.y + 204), null, 390)
+	feit.size = Vector2(390, 118)
+	feit.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	if na_selecao and not desbloqueado(id):
+		rotulo("🔒 %d moedas" % int(d[6]), 26, Color(1, 0.85, 0.4), Vector2(pos.x, pos.y + 302), null, 230)
+		if true:
+			botao("🛒 IR À LOJA", Rect2(pos.x + 18, pos.y + 336, 196, 52), func() -> void:
+				foco_loja = id
+				mostrar_loja(), Color(0.55, 0.38, 0.1, 0.97), 23)
+
+func popup_dificuldade() -> void:
+	var camada := Control.new()
+	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	raiz_ui.add_child(camada)
+	var veu := ColorRect.new()
+	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veu.color = Color(0.02, 0.02, 0.07, 0.72)
+	camada.add_child(veu)
+	var p := Panel.new()
+	p.position = Vector2(390, 180)
+	p.size = Vector2(500, 380)
+	p.add_theme_stylebox_override("panel", estilo_caixa(Color(0.09, 0.07, 0.22, 0.98), 22, Color(0.95, 0.78, 0.38), 3))
+	camada.add_child(p)
+	rotulo("🎚 DIFICULDADE DA IA", 34, Color(1, 0.85, 0.4), Vector2(390, 205), camada, 500)
+	var difs := [["😊 Fácil", "para aprender"], ["😐 Normal", "duelo justo"], ["😤 Difícil", "IA agressiva"], ["👑 Lendário", "quase perfeita"]]
+	for i in 4:
+		var cor := Color(0.62, 0.4, 0.1, 0.97) if int(save.dificuldade) == i else Color(0.18, 0.14, 0.4, 0.97)
+		var b := Button.new()
+		b.text = "%s — %s" % [difs[i][0], difs[i][1]]
+		b.position = Vector2(450, 268 + i * 68)
+		b.size = Vector2(380, 56)
+		b.add_theme_font_size_override("font_size", 25)
+		b.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
+		b.add_theme_stylebox_override("normal", estilo_caixa(cor, 14))
+		b.add_theme_stylebox_override("hover", estilo_caixa(cor.lightened(0.2), 14))
+		b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.35), 14))
+		b.pressed.connect(func() -> void:
+			tocar("clique", 0.7)
+			save.dificuldade = i
+			salvar()
+			if tela == "selecao":
+				mostrar_selecao()
+			elif tela == "config":
+				mostrar_config()
+			else:
+				camada.queue_free())
+		camada.add_child(b)
+	var fechar := Button.new()
+	fechar.text = "✕"
+	fechar.position = Vector2(828, 192)
+	fechar.size = Vector2(48, 48)
+	fechar.add_theme_font_size_override("font_size", 24)
+	fechar.add_theme_stylebox_override("normal", estilo_caixa(Color(0.4, 0.14, 0.14, 0.97), 12))
+	fechar.pressed.connect(func() -> void: camada.queue_free())
+	camada.add_child(fechar)
+
+func grade_personagens(area: Rect2, foco: String, ao_clicar: Callable) -> void:
+	var cols := 5
 	var cw := area.size.x / cols
-	var ch := area.size.y / 4.0
+	var ch := area.size.y / 5.0
 	for i in Dados.ORDEM.size():
 		var id: String = Dados.ORDEM[i]
 		var dados: Array = Dados.LUTADORES[id]
 		var x := area.position.x + (i % cols) * cw
 		var y := area.position.y + (i / cols) * ch
 		var sel := id in time_sel and tela == "selecao"
-		var cor := Color(0.55, 0.4, 0.1, 0.95) if sel else Color(0.1, 0.08, 0.24, 0.9)
+		var cor := Color(0.5, 0.36, 0.09, 0.97) if sel else Color(0.1, 0.08, 0.26, 0.92)
 		var b := botao("", Rect2(x + 3, y + 3, cw - 6, ch - 6), func() -> void: ao_clicar.call(id), cor, 14)
-		var tr := retrato(id, Vector2(8, 4), ch - 42, b)
-		tr.position = Vector2((cw - 6 - (ch - 42)) / 2.0, 4)
+		if id == foco:
+			b.add_theme_stylebox_override("normal", estilo_caixa(cor.lightened(0.12), 16, Color(1, 0.9, 0.45), 5))
+		var tam := ch - 44.0
+		var tr := retrato(id, Vector2((cw - 6 - tam) / 2.0, 4), tam, b)
 		if not desbloqueado(id):
-			tr.modulate = Color(0.35, 0.35, 0.4)
-			rotulo("🔒 %d🪙" % int(dados[6]), 16, Color(1, 0.85, 0.4), Vector2(0, ch - 62), b, cw - 6)
-		rotulo(dados[0], 14, Color.WHITE, Vector2(0, ch - 36), b, cw - 6)
+			tr.modulate = Color(0.38, 0.38, 0.45)
+			rotulo("🔒%d" % int(dados[6]), 16, Color(1, 0.85, 0.4), Vector2(0, ch - 66), b, cw - 6)
+		if sel:
+			rotulo("✓ TIME", 15, Color(0.55, 1, 0.6), Vector2(0, 2), b, cw - 6)
+		var nome_curto: String = "Harry ★" if id == "harry_mestre" else String(dados[0]).split(" ")[0]
+		rotulo(nome_curto, 15, Color.WHITE, Vector2(0, ch - 38), b, cw - 6)
 
 func oponente_aleatorio(excluir: Array) -> String:
 	var pool: Array = []
@@ -353,70 +699,96 @@ func mostrar_loja() -> void:
 	limpar()
 	tela = "loja"
 	fundo_tela("hogsmeade", 0.35)
-	rotulo("🛒 LOJA DE PERSONAGENS", 42, Color(1, 0.85, 0.4), Vector2(40, 14))
-	rotulo("🪙 %d moedas — vença lutas para ganhar mais!" % int(save.moedas), 26, Color(1, 0.9, 0.55), Vector2(700, 24))
-	grade_personagens(Rect2(30, 84, 1220, 500), func(id: String) -> void:
-		var preco := int(Dados.LUTADORES[id][6])
-		if desbloqueado(id):
-			return
-		if int(save.moedas) >= preco:
-			save.moedas = int(save.moedas) - preco
-			save.desbloqueados.append(id)
-			salvar()
-			tocar("moeda")
-			mostrar_loja()
-		else:
-			tocar("impacto", 0.6))
-	botao("⬅ Voltar", Rect2(40, 620, 200, 62), func() -> void: mostrar_menu())
-	rotulo("Toque num personagem com cadeado para comprar.", 22, Color.WHITE, Vector2(300, 635), null, 700)
+	rotulo("🛒 LOJA DE PERSONAGENS", 42, Color(1, 0.85, 0.4), Vector2(30, 12))
+	rotulo("🪙 %d moedas" % int(save.moedas), 30, Color(1, 0.9, 0.55), Vector2(862, 18))
+	botao("⬅ Menu", Rect2(1120, 12, 135, 52), func() -> void: mostrar_menu(), Color(0.16, 0.12, 0.36, 0.95), 22)
+	if not foco_loja in Dados.LUTADORES:
+		foco_loja = "hermione"
+	grade_personagens(Rect2(22, 82, 562, 522), foco_loja, func(id: String) -> void:
+		foco_loja = id
+		mostrar_loja())
+	painel(Rect2(600, 82, 658, 404))
+	preview_personagem(foco_loja, Vector2(618, 96), false)
+	var preco := int(Dados.LUTADORES[foco_loja][6])
+	var tem := desbloqueado(foco_loja)
+	if tem:
+		rotulo("✅ Você já tem este bruxo!", 27, Color(0.55, 1, 0.6), Vector2(624, 430))
+		botao("⚔️ USAR NA BATALHA", Rect2(938, 620, 320, 82), func() -> void:
+			if not foco_loja in time_sel:
+				time_sel = [foco_loja]
+			foco_sel = foco_loja
+			modo_sel = "livre"
+			mostrar_selecao(), Color(0.2, 0.45, 0.2, 0.97), 27)
+	else:
+		var pode := int(save.moedas) >= preco
+		rotulo("Preço: 🪙 %d   •   Saldo: 🪙 %d" % [preco, int(save.moedas)], 27,
+			Color(1, 0.9, 0.55) if pode else Color(1, 0.55, 0.45), Vector2(624, 430))
+		botao("🛒 COMPRAR %d🪙" % preco, Rect2(938, 620, 320, 82), func() -> void:
+			if int(save.moedas) >= preco and not desbloqueado(foco_loja):
+				save.moedas = int(save.moedas) - preco
+				save.desbloqueados.append(foco_loja)
+				salvar()
+				tocar("moeda")
+				tocar("vitoria", 0.6)
+				mostrar_loja()
+			else:
+				tocar("impacto", 0.6),
+			Color(0.55, 0.38, 0.08, 0.98) if pode else Color(0.3, 0.28, 0.34, 0.95), 27)
+	var dica := rotulo("Venha lutar para ganhar moedas e desbloquear todos!", 21, Color.WHITE, Vector2(600, 632), null, 320)
+	dica.size = Vector2(320, 66)
+	rotulo("Toque num bruxo para ver o destaque, stats e feitiços.", 20, Color(0.92, 0.92, 1), Vector2(30, 650))
 
 func mostrar_config() -> void:
 	limpar()
 	tela = "config"
 	fundo_tela("salao", 0.4)
-	painel(Rect2(340, 90, 600, 520))
-	rotulo("⚙️ CONFIGURAÇÕES", 40, Color(1, 0.85, 0.4), Vector2(340, 115), null, 600)
-	rotulo("Música", 26, Color.WHITE, Vector2(400, 200))
+	painel(Rect2(340, 80, 600, 540))
+	rotulo("⚙️ CONFIGURAÇÕES", 40, Color(1, 0.85, 0.4), Vector2(340, 105), null, 600)
+	rotulo("🎵 Música", 26, Color.WHITE, Vector2(400, 195))
 	var sm := HSlider.new()
 	sm.min_value = 0; sm.max_value = 1; sm.step = 0.05; sm.value = float(save.musica)
-	sm.position = Vector2(540, 205); sm.size = Vector2(320, 40)
+	sm.position = Vector2(560, 200); sm.size = Vector2(300, 40)
 	sm.value_changed.connect(func(v: float) -> void:
 		save.musica = v
 		musica_player.volume_db = linear_to_db(maxf(0.001, v * 0.8))
 		salvar())
 	raiz_ui.add_child(sm)
-	rotulo("Efeitos", 26, Color.WHITE, Vector2(400, 270))
+	rotulo("🔊 Efeitos", 26, Color.WHITE, Vector2(400, 268))
 	var ss := HSlider.new()
 	ss.min_value = 0; ss.max_value = 1; ss.step = 0.05; ss.value = float(save.sfx)
-	ss.position = Vector2(540, 275); ss.size = Vector2(320, 40)
+	ss.position = Vector2(560, 273); ss.size = Vector2(300, 40)
 	ss.value_changed.connect(func(v: float) -> void:
 		save.sfx = v
 		salvar()
 		tocar("feitico", 0.7))
 	raiz_ui.add_child(ss)
-	rotulo("Dificuldade da IA", 26, Color.WHITE, Vector2(400, 345), null, 480)
+	rotulo("🎚 Dificuldade da IA", 26, Color.WHITE, Vector2(400, 345), null, 480)
 	var difs := ["Fácil", "Normal", "Difícil", "Lendário"]
 	for i in 4:
-		var cor := Color(0.55, 0.35, 0.1, 0.95) if int(save.dificuldade) == i else Color(0.2, 0.16, 0.4, 0.95)
+		var cor := Color(0.62, 0.4, 0.1, 0.97) if int(save.dificuldade) == i else Color(0.2, 0.16, 0.44, 0.95)
 		botao(difs[i], Rect2(390 + i * 132, 395, 124, 56), func() -> void:
 			save.dificuldade = i
 			salvar()
 			mostrar_config(), cor, 20)
-	botao("⬅ Voltar", Rect2(520, 500, 240, 66), func() -> void: mostrar_menu())
+	rotulo("PC: setas/WASD, J ataque, K pesado, L dash, F sopro, R rajada (segurar),\nI/O especiais, P ultimate, S defesa, U carregar, T trocar.", 19, Color(0.9, 0.9, 1), Vector2(390, 470), null, 500)
+	botao("⬅ Voltar", Rect2(520, 545, 240, 62), func() -> void: mostrar_menu())
 
 func mostrar_historia() -> void:
 	limpar()
 	tela = "historia"
-	fundo_tela("patio", 0.35)
-	rotulo("📖 MODO HISTÓRIA", 44, Color(1, 0.85, 0.4), Vector2(40, 18))
+	fundo_tela("patio", 0.3)
+	sprite_ui("harry", Vector2(30, 330), 350)
+	sprite_ui("voldemort", Vector2(985, 330), 350, true)
+	rotulo("📖 MODO HISTÓRIA", 46, Color(1, 0.85, 0.4), Vector2(290, 20), null, 700)
 	for i in Dados.HISTORIA.size():
 		var cap: Array = Dados.HISTORIA[i]
 		var liberado := i <= int(save.historia)
-		var cor := Color(0.16, 0.12, 0.32, 0.95) if liberado else Color(0.12, 0.12, 0.16, 0.9)
+		var cor := Color(0.16, 0.12, 0.38, 0.96) if liberado else Color(0.12, 0.12, 0.18, 0.92)
 		var texto: String = cap[0] if liberado else "🔒 " + cap[0]
-		botao(texto, Rect2(290, 100 + i * 82, 700, 68), func() -> void:
+		botao(texto, Rect2(315, 96 + i * 84, 650, 70), func() -> void:
 			if liberado:
 				iniciar_capitulo(i), cor, 26)
+		retrato_emoldurado(cap[2], Vector2(255, 98 + i * 84), 64)
 	botao("⬅ Voltar", Rect2(40, 620, 200, 62), func() -> void: mostrar_menu())
 
 func iniciar_capitulo(i: int) -> void:
@@ -428,23 +800,29 @@ func iniciar_capitulo(i: int) -> void:
 func mostrar_cutscene(falas: Array, ao_fim: Callable, indice := 0) -> void:
 	limpar()
 	tela = "cutscene"
-	fundo_tela(cfg_luta.get("cenario", "patio"), 0.1)
+	fundo_tela(cfg_luta.get("cenario", "patio"), 0.08)
 	if indice >= falas.size():
 		ao_fim.call()
 		return
 	var fala: Array = falas[indice]
 	var quem: String = fala[0]
 	var lado_esq := indice % 2 == 0
-	var px := 90.0 if lado_esq else 830.0
-	retrato(quem, Vector2(px, 150), 360)
-	painel(Rect2(90, 520, 1100, 165))
-	rotulo(Dados.LUTADORES[quem][0], 30, Color(1, 0.85, 0.4), Vector2(130, 535))
-	rotulo(fala[1], 30, Color.WHITE, Vector2(130, 580), null, 1020)
-	botao("Continuar ▶", Rect2(980, 615, 190, 55), func() -> void:
-		mostrar_cutscene(falas, ao_fim, indice + 1), Color(0.55, 0.35, 0.1, 0.95), 22)
-	botao("Pular ⏩", Rect2(90, 40, 170, 52), func() -> void: ao_fim.call(), Color(0.2, 0.16, 0.4, 0.9), 20)
+	var px := 80.0 if lado_esq else 840.0
+	var retr := retrato_emoldurado(quem, Vector2(px, 120), 360, Dados.LUTADORES[quem][7].lightened(0.25))
+	retr.pivot_offset = Vector2(180, 180)
+	retr.scale = Vector2.ONE * 0.7
+	retr.modulate.a = 0.0
+	var tw := retr.create_tween().set_parallel()
+	tw.tween_property(retr, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(retr, "modulate:a", 1.0, 0.25)
+	painel(Rect2(90, 515, 1100, 175))
+	rotulo(Dados.LUTADORES[quem][0], 30, Color(1, 0.85, 0.4), Vector2(130, 530))
+	rotulo(fala[1], 30, Color.WHITE, Vector2(130, 575), null, 1020)
+	botao("Continuar ▶", Rect2(980, 618, 190, 55), func() -> void:
+		mostrar_cutscene(falas, ao_fim, indice + 1), Color(0.62, 0.4, 0.1, 0.97), 22)
+	botao("Pular ⏩", Rect2(90, 36, 170, 52), func() -> void: ao_fim.call(), Color(0.2, 0.16, 0.44, 0.92), 20)
 
-# ---------- luta ----------
+# ---------- luta: criação e cenário ----------
 func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	var d: Array = Dados.LUTADORES[id]
 	var l := Lutador.new()
@@ -457,154 +835,478 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.eh_jogador = lado == 0
 	l.dir = 1 if lado == 0 else -1
 	l.position = Vector2(x, CHAO)
-	var sombra := Polygon2D.new()
+	l.entrada_tipo = tipo_entrada(id)
+	l.sombra = Polygon2D.new()
 	var pts := PackedVector2Array()
-	for i in 20:
-		var a := TAU * i / 20.0
-		pts.append(Vector2(cos(a) * 52, sin(a) * 11))
-	sombra.polygon = pts
-	sombra.color = Color(0, 0, 0, 0.35)
-	sombra.position.y = 4
-	l.add_child(sombra)
+	for i in 24:
+		var a := TAU * i / 24.0
+		pts.append(Vector2(cos(a) * 74, sin(a) * 14))
+	l.sombra.polygon = pts
+	l.sombra.color = Color(0, 0, 0, 0.38)
+	l.sombra.position.y = 5
+	l.sombra.scale = Vector2.ONE * l.escala
+	l.add_child(l.sombra)
 	l.sprite = Sprite2D.new()
 	l.sprite.texture = tex("res://assets/sprites/" + id + ".png")
 	l.sprite.region_enabled = true
-	l.sprite.scale = Vector2.ONE * 1.55 * l.escala
-	l.sprite.position.y = -98.0 * l.escala
-	l.sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	l.folha_nova = l.sprite.texture.get_width() >= 3000
+	l.frame_w = l.sprite.texture.get_width() / (19.0 if l.folha_nova else 8.0)
+	l.frame_h = float(l.sprite.texture.get_height())
+	l.escala_sprite = ALTURA_LUTADOR / l.frame_h * l.escala
+	l.sprite.scale = Vector2.ONE * l.escala_sprite
+	l.base_sprite_y = -l.frame_h * 0.5 * l.escala_sprite + 6.0 * l.escala
+	l.sprite.position.y = l.base_sprite_y
+	l.sprite.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	l.add_child(l.sprite)
+	# vassoura (só aparece na entrada voando)
+	l.vassoura = Polygon2D.new()
+	l.vassoura.polygon = PackedVector2Array([Vector2(-95, 6), Vector2(70, -4), Vector2(78, 2),
+		Vector2(-70, 12), Vector2(-118, 26), Vector2(-128, 2), Vector2(-112, -12)])
+	l.vassoura.color = Color(0.45, 0.3, 0.16)
+	l.vassoura.position.y = -52.0 * l.escala
+	l.vassoura.visible = false
+	l.add_child(l.vassoura)
 	l.escudo = Polygon2D.new()
 	var epts := PackedVector2Array()
-	for i in 24:
-		var a := TAU * i / 24.0
-		epts.append(Vector2(cos(a) * 62, sin(a) * 88))
+	for i in 28:
+		var a := TAU * i / 28.0
+		epts.append(Vector2(cos(a) * 84, sin(a) * 128))
 	l.escudo.polygon = epts
-	l.escudo.color = Color(0.5, 0.85, 1.0, 0.30)
-	l.escudo.position.y = -100
+	l.escudo.color = Color(0.5, 0.85, 1.0, 0.26)
+	l.escudo.position.y = -135.0 * l.escala
 	l.escudo.visible = false
 	l.add_child(l.escudo)
+	l.anel_aura = Polygon2D.new()
+	var apts := PackedVector2Array()
+	for i in 28:
+		var a := TAU * i / 28.0
+		apts.append(Vector2(cos(a) * 86, sin(a) * 20))
+	l.anel_aura.polygon = apts
+	l.anel_aura.color = Color(l.cor.r, l.cor.g, l.cor.b, 0.4)
+	l.anel_aura.position.y = 2
+	l.anel_aura.visible = false
+	l.add_child(l.anel_aura)
 	l.aura = CPUParticles2D.new()
-	l.aura.amount = 42
-	l.aura.lifetime = 0.55
+	l.aura.amount = 64
+	l.aura.lifetime = 0.6
 	l.aura.emission_shape = CPUParticles2D.EMISSION_SHAPE_SPHERE
-	l.aura.emission_sphere_radius = 46.0
+	l.aura.emission_sphere_radius = 58.0 * l.escala
 	l.aura.direction = Vector2(0, -1)
-	l.aura.spread = 35.0
-	l.aura.initial_velocity_min = 90.0
-	l.aura.initial_velocity_max = 190.0
-	l.aura.scale_amount_min = 3.0
-	l.aura.scale_amount_max = 6.0
+	l.aura.spread = 32.0
+	l.aura.initial_velocity_min = 130.0
+	l.aura.initial_velocity_max = 280.0
+	l.aura.scale_amount_min = 3.5
+	l.aura.scale_amount_max = 7.5
 	l.aura.color = l.cor
-	l.aura.position.y = -95
+	l.aura.position.y = -130.0 * l.escala
 	l.aura.emitting = false
 	l.add_child(l.aura)
+	l.estrelas = Label.new()
+	l.estrelas.text = "★  ★  ★"
+	l.estrelas.add_theme_font_size_override("font_size", 34)
+	l.estrelas.add_theme_color_override("font_color", Color(1, 0.9, 0.4))
+	l.estrelas.position = Vector2(-52, -86)
+	l.estrelas.pivot_offset = Vector2(52, 20)
+	l.estrelas.visible = false
+	l.add_child(l.estrelas)
 	l.set_pose(0)
 	mundo.add_child(l)
 	return l
+
+func camada_cenario(caminho: String, z: int, folga: float) -> Sprite2D:
+	var t := tex_se_existir(caminho)
+	if t == null:
+		return null
+	var s := Sprite2D.new()
+	s.texture = t
+	s.position = Vector2(W / 2, H / 2)
+	var esc: float = maxf(W / float(t.get_width()), H / float(t.get_height())) * folga
+	s.scale = Vector2.ONE * esc
+	s.z_index = z
+	mundo.add_child(s)
+	return s
+
+func particulas_ambiente(cenario: String) -> void:
+	var cfg := {
+		"salao": [Color(1, 0.72, 0.35, 0.85), Vector2(0, -1), 16.0, 42],      # velas flutuantes
+		"floresta": [Color(0.75, 1, 0.45, 0.9), Vector2(1, 0.15), 26.0, 46], # vaga-lumes
+		"patio": [Color(0.55, 0.85, 0.4, 0.85), Vector2(0.4, 1), 42.0, 40],  # folhas
+		"quadribol": [Color(0.9, 0.95, 1, 0.7), Vector2(1, 0.25), 70.0, 34], # vento
+		"hogsmeade": [Color(1, 1, 1, 0.95), Vector2(0.25, 1), 55.0, 70],     # neve
+		"camara": [Color(0.5, 1, 0.65, 0.8), Vector2(0, -1), 20.0, 40],      # poeira mágica
+		"ministerio": [Color(1, 0.85, 0.45, 0.85), Vector2(0, -1), 18.0, 40], # poeira dourada
+		"lago": [Color(0.6, 0.8, 1, 0.9), Vector2(0.3, -1), 22.0, 48],       # poeira mágica azul
+	}
+	var c: Array = cfg.get(cenario, cfg["lago"])
+	var p := CPUParticles2D.new()
+	p.amount = int(c[3])
+	p.lifetime = 4.5
+	p.preprocess = 4.5
+	p.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p.emission_rect_extents = Vector2(W / 2, H / 2)
+	p.position = Vector2(W / 2, H / 2)
+	p.direction = c[1]
+	p.spread = 38.0
+	p.initial_velocity_min = float(c[2]) * 0.5
+	p.initial_velocity_max = float(c[2])
+	p.gravity = Vector2.ZERO
+	p.scale_amount_min = 2.2
+	p.scale_amount_max = 4.6
+	p.color = c[0]
+	p.z_index = -8
+	mundo.add_child(p)
 
 func iniciar_luta() -> void:
 	limpar()
 	tela = "luta"
 	tocar_musica("musica_batalha")
-	fundo = Sprite2D.new()
-	fundo.texture = tex("res://assets/stages/" + cfg_luta.cenario + ".png")
-	fundo.position = Vector2(W / 2, H / 2)
-	fundo.scale = Vector2(1.06, 1.06)
-	mundo.add_child(fundo)
+	var base := "res://assets/stages/" + String(cfg_luta.cenario)
+	fundo = camada_cenario(base + ".png", -30, 1.1)
+	fundo_mid = camada_cenario(base + "_mid.png", -20, 1.14)
+	fundo_fg = camada_cenario(base + "_fg.png", 30, 1.18)
+	particulas_ambiente(String(cfg_luta.cenario))
 	bancos = [cfg_luta.time.slice(1), cfg_luta.inimigos.slice(1)]
 	lutadores = [criar_lutador(cfg_luta.time[0], 0, 330), criar_lutador(cfg_luta.inimigos[0], 1, 950)]
 	tempo_luta = 99.0
 	combo = [0, 0]
+	combo_mostrado = [0, 0]
+	hp_atrasado = [1.0, 1.0]
 	assist_t = [5.0, 7.0]
-	estado_luta = "intro"
-	intro_t = 1.6
+	ko_por_tempo = false
 	criar_hud()
-	anunciar("⚔️ LUTEM! ⚔️")
+	if cfg_luta.modo == "treino":
+		# treino pula VS e entrada longa
+		estado_luta = "prontos"
+		entrada_t = 0.3
+		entrada_fase = 2
+		anunciar("🎯 TREINO — LUTEM!", Color(1, 0.85, 0.4), true)
+		tocar("grito", 0.7)
+	else:
+		mostrar_vs()
+	atualizar_hud()
+
+# ---------- tela VS + entrada ----------
+func mostrar_vs() -> void:
+	estado_luta = "vs"
+	vs_t = 1.7
+	vs_camada = Control.new()
+	vs_camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	raiz_ui.add_child(vs_camada)
+	var bg := TextureRect.new()
+	bg.texture = tex("res://assets/stages/" + String(cfg_luta.cenario) + ".png")
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	bg.modulate = Color(0.45, 0.42, 0.6)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vs_camada.add_child(bg)
+	# faixas diagonais dos lados
+	for lado in 2:
+		var faixa := Polygon2D.new()
+		if lado == 0:
+			faixa.polygon = PackedVector2Array([Vector2(0, 90), Vector2(660, 90), Vector2(520, 640), Vector2(0, 640)])
+			faixa.color = Color(0.45, 0.1, 0.14, 0.88)
+		else:
+			faixa.polygon = PackedVector2Array([Vector2(620, 90), Vector2(W, 90), Vector2(W, 640), Vector2(760, 640)])
+			faixa.color = Color(0.1, 0.28, 0.16, 0.88)
+		vs_camada.add_child(faixa)
+	var ids := [String(cfg_luta.time[0]), String(cfg_luta.inimigos[0])]
+	for lado in 2:
+		var destino_x := 95.0 if lado == 0 else 795.0
+		var retr := retrato_emoldurado(ids[lado], Vector2(-420.0 if lado == 0 else W + 40.0, 130), 390,
+			Dados.LUTADORES[ids[lado]][7].lightened(0.3), vs_camada)
+		retr.create_tween().tween_property(retr, "position:x", destino_x, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		var nome := rotulo(Dados.LUTADORES[ids[lado]][0], 42, Color.WHITE,
+			Vector2(-420.0 if lado == 0 else W + 40.0, 535), vs_camada, 390)
+		nome.create_tween().tween_property(nome, "position:x", destino_x, 0.5).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		# miniaturas do time
+		var time_ids: Array = cfg_luta.time if lado == 0 else cfg_luta.inimigos
+		for i in time_ids.size():
+			retrato_emoldurado(time_ids[i], Vector2((110.0 if lado == 0 else 1090.0) + (i * 72.0 if lado == 0 else -i * 72.0), 28), 62, Color(0.95, 0.78, 0.38), vs_camada)
+	var vs := rotulo("⚡VS⚡", 118, Color(1, 0.85, 0.35), Vector2(490, 270), vs_camada, 300)
+	vs.size = Vector2(300, 150)
+	vs.pivot_offset = Vector2(150, 75)
+	vs.scale = Vector2.ONE * 0.2
+	vs.modulate.a = 0.0
+	var tw := vs.create_tween().set_parallel()
+	tw.tween_property(vs, "scale", Vector2.ONE, 0.45).set_delay(0.3).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(vs, "modulate:a", 1.0, 0.25).set_delay(0.3)
+	rotulo("🏟 %s" % Dados.CENARIOS[cfg_luta.cenario], 30, Color(0.96, 0.94, 1), Vector2(340, 652), vs_camada, 600)
+	rotulo("toque para pular", 20, Color(0.9, 0.9, 1, 0.85), Vector2(1040, 678), vs_camada, 220)
 	tocar("grito")
+	tocar("ultimate", 0.5)
+	var pular := Button.new()
+	pular.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pular.modulate.a = 0.0
+	pular.pressed.connect(func() -> void: fim_vs())
+	vs_camada.add_child(pular)
 
-func anunciar(texto: String, cor := Color(1, 0.85, 0.4)) -> void:
-	if anuncio:
-		anuncio.text = texto
-		anuncio.add_theme_color_override("font_color", cor)
-		anuncio.modulate.a = 1.0
+func fim_vs() -> void:
+	if estado_luta != "vs":
+		return
+	if vs_camada and is_instance_valid(vs_camada):
+		vs_camada.queue_free()
+	vs_camada = null
+	comecar_entrada()
 
-func barra(pos: Vector2, tam: Vector2, cor: Color, invertida: bool) -> Dictionary:
-	var fundo_b := ColorRect.new()
-	fundo_b.position = pos
-	fundo_b.size = tam
-	fundo_b.color = Color(0.05, 0.05, 0.1, 0.85)
-	raiz_ui.add_child(fundo_b)
-	var frente := ColorRect.new()
-	frente.position = pos + Vector2(3, 3)
-	frente.size = tam - Vector2(6, 6)
-	frente.color = cor
-	raiz_ui.add_child(frente)
-	return {"fundo": fundo_b, "frente": frente, "pos": pos + Vector2(3, 3),
-		"tam": tam - Vector2(6, 6), "inv": invertida}
+func comecar_entrada() -> void:
+	estado_luta = "entrada"
+	entrada_t = 0.0
+	entrada_fase = 0
+	for lado in 2:
+		preparar_entrada(lutadores[lado], lado * 0.4, 1.15)
 
-func atualizar_barra(b: Dictionary, frac: float) -> void:
-	frac = clampf(frac, 0.0, 1.0)
-	var frente: ColorRect = b.frente
-	frente.size.x = b.tam.x * frac
-	if b.inv:
-		frente.position.x = b.pos.x + b.tam.x * (1.0 - frac)
+func preparar_entrada(l: Lutador, atraso: float, dur: float) -> void:
+	l.entrada_para = Vector2(330.0 if l.lado == 0 else 950.0, CHAO)
+	l.entrada_atraso = atraso
+	l.entrada_dur = dur
+	l.entrada_p = 0.0
+	l.entrada_frase_feita = false
+	l.invuln_t = atraso + dur + 0.4
+	match l.entrada_tipo:
+		"vassoura":
+			l.entrada_de = Vector2(-140.0 if l.lado == 0 else W + 140.0, 150.0)
+			l.vassoura.visible = true
+		"fenix":
+			l.entrada_de = Vector2(l.entrada_para.x, -220.0)
+		"fumaca_negra":
+			l.entrada_de = Vector2(-160.0 if l.lado == 0 else W + 160.0, 300.0)
+		"salto":
+			l.entrada_de = Vector2(l.entrada_para.x + (240.0 if l.lado == 0 else -240.0), -260.0)
+		_:
+			l.entrada_de = l.entrada_para
+	l.position = l.entrada_de
+	l.set_pose(18)
+	l.sprite.modulate.a = 0.0 if l.entrada_tipo == "aparatar" else 1.0
 
+func atualizar_entrada(delta: float) -> void:
+	entrada_t += delta
+	var todos := true
+	for l in lutadores:
+		if l.entrada_frase_feita:
+			continue
+		var p := clampf((entrada_t - l.entrada_atraso) / l.entrada_dur, 0.0, 1.0)
+		l.entrada_p = p
+		if p < 1.0:
+			todos = false
+		if entrada_t < l.entrada_atraso:
+			continue
+		var suave: float = 1.0 - pow(1.0 - p, 2.0)
+		match l.entrada_tipo:
+			"aparatar":
+				l.position = l.entrada_para
+				l.sprite.modulate.a = clampf(p * 1.6, 0.0, 1.0)
+				l.sprite.rotation = (1.0 - suave) * TAU * (1.0 if l.lado == 0 else -1.0)
+				var esc: float = l.escala_sprite * (0.25 + 0.75 * suave)
+				l.sprite.scale = Vector2(esc * (0.35 + 0.65 * absf(sin(p * PI * 2.2))), esc)
+				if rng.randf() < delta * 26.0:
+					particulas(l.position + Vector2(rng.randf_range(-50, 50), rng.randf_range(-230, -20)),
+						Color(0.85, 0.85, 0.95, 0.9), 3, 90)
+			"vassoura":
+				l.position.x = lerpf(l.entrada_de.x, l.entrada_para.x, suave)
+				l.position.y = lerpf(l.entrada_de.y, CHAO, suave * suave) - sin(p * PI) * 90.0
+				l.sprite.rotation = (1.0 - p) * 0.35 * l.dir
+				l.vassoura.rotation = -0.12 * l.dir
+				if rng.randf() < delta * 30.0:
+					particulas(l.position + Vector2(-l.dir * 70, -60), Color(0.9, 0.95, 1, 0.8), 2, 130)
+			"fenix":
+				l.position.x = l.entrada_para.x + sin(p * PI * 3.0) * 60.0 * (1.0 - p)
+				l.position.y = lerpf(l.entrada_de.y, CHAO, suave)
+				l.sprite.modulate = Color(1.25, 0.95, 0.7)
+				if rng.randf() < delta * 55.0:
+					particulas(l.position + Vector2(rng.randf_range(-60, 60), rng.randf_range(-240, -40)),
+						Color(1, 0.55, 0.18), 4, 170)
+			"fumaca_negra":
+				l.position.x = lerpf(l.entrada_de.x, l.entrada_para.x, suave)
+				l.position.y = lerpf(l.entrada_de.y, CHAO, suave) + sin(p * PI * 4.0) * 42.0 * (1.0 - p)
+				l.sprite.modulate = Color(0.35, 0.32, 0.45, 0.45 + 0.55 * p)
+				if rng.randf() < delta * 48.0:
+					particulas(l.position + Vector2(rng.randf_range(-55, 55), rng.randf_range(-240, -30)),
+						Color(0.12, 0.1, 0.18), 4, 120)
+			"salto":
+				l.position.x = lerpf(l.entrada_de.x, l.entrada_para.x, suave)
+				l.position.y = lerpf(l.entrada_de.y, CHAO, p * p)
+		ajustar_sombra(l)
+		if p >= 1.0 and not l.entrada_frase_feita:
+			l.entrada_frase_feita = true
+			l.position = l.entrada_para
+			l.sprite.rotation = 0.0
+			l.sprite.scale = Vector2.ONE * l.escala_sprite
+			l.sprite.modulate = Color.WHITE
+			l.vassoura.visible = false
+			l.set_pose(18)
+			l.pose_t = 0.85
+			poeira_chao(l.position, 16)
+			shake = maxf(shake, 3.5 if l.entrada_tipo == "salto" else 1.6)
+			tocar("dash" if l.entrada_tipo in ["vassoura", "fumaca_negra"] else "feitico", 0.65)
+			balao(l, frase(l.id, 0))
+	if estado_luta == "entrada" and todos and entrada_fase == 0 and entrada_t > 1.8:
+		entrada_fase = 1
+		estado_luta = "prontos"
+		entrada_t = 0.0
+		anunciar("PRONTOS...", Color(1, 0.92, 0.6), true)
+		tocar("carregar", 0.8)
+
+func ajustar_sombra(l: Lutador) -> void:
+	if not l.sombra:
+		return
+	var altura := clampf(CHAO - l.position.y, 0.0, 520.0)
+	l.sombra.position.y = CHAO - l.position.y + 5.0
+	var f := clampf(1.0 - altura / 700.0, 0.35, 1.0)
+	l.sombra.scale = Vector2.ONE * l.escala * f
+	l.sombra.color.a = 0.38 * f
+
+func balao(l: Lutador, texto: String) -> void:
+	var b := Label.new()
+	b.text = texto
+	b.add_theme_font_size_override("font_size", 23)
+	b.add_theme_color_override("font_color", Color(0.12, 0.08, 0.2))
+	var estilo := estilo_caixa(Color(1, 0.98, 0.92, 0.96), 16, Color(0.15, 0.1, 0.25), 3)
+	estilo.content_margin_left = 14
+	estilo.content_margin_right = 14
+	estilo.content_margin_top = 9
+	estilo.content_margin_bottom = 9
+	b.add_theme_stylebox_override("normal", estilo)
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	b.size = Vector2(300, 86)
+	b.position = Vector2(clampf(l.position.x - 150.0, 16.0, W - 316.0),
+		maxf(120.0, l.position.y - 365.0 * l.escala))
+	b.z_index = 40
+	mundo.add_child(b)
+	b.scale = Vector2.ONE * 0.5
+	b.pivot_offset = Vector2(150, 86)
+	b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	baloes.append({"no": b, "vida": 1.9})
+
+func anunciar(texto: String, cor := Color(1, 0.85, 0.4), grande := false) -> void:
+	if not anuncio or not is_instance_valid(anuncio):
+		return
+	anuncio.text = texto
+	anuncio.add_theme_color_override("font_color", cor)
+	anuncio.add_theme_font_size_override("font_size", 84 if grande else 52)
+	anuncio.modulate.a = 1.0
+	anuncio.pivot_offset = anuncio.size / 2.0
+	anuncio.scale = Vector2.ONE * (0.35 if grande else 0.7)
+	var tw := anuncio.create_tween()
+	tw.tween_property(anuncio, "scale", Vector2.ONE * 1.12, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(anuncio, "scale", Vector2.ONE, 0.14)
+
+# ---------- HUD ----------
 func criar_hud() -> void:
-	hud.hp0 = barra(Vector2(105, 22), Vector2(430, 30), Color(0.35, 0.9, 0.4), false)
-	hud.hp1 = barra(Vector2(745, 22), Vector2(430, 30), Color(0.9, 0.35, 0.35), true)
-	hud.mp0 = barra(Vector2(105, 56), Vector2(340, 18), Color(0.35, 0.65, 1.0), false)
-	hud.mp1 = barra(Vector2(835, 56), Vector2(340, 18), Color(0.75, 0.45, 1.0), true)
-	retrato(lutadores[0].id, Vector2(18, 12), 78)
-	retrato(lutadores[1].id, Vector2(1184, 12), 78)
-	hud.nome0 = rotulo(lutadores[0].nome, 22, Color.WHITE, Vector2(105, 76))
-	hud.nome1 = rotulo(lutadores[1].nome, 22, Color.WHITE, Vector2(745, 76), null, 430)
+	hud.hp0 = BarraChanfrada.new()
+	hud.hp0.position = Vector2(112, 18)
+	hud.hp0.size = Vector2(452, 36)
+	hud.hp0.cor = Color(0.35, 0.92, 0.42)
+	raiz_ui.add_child(hud.hp0)
+	hud.hp1 = BarraChanfrada.new()
+	hud.hp1.position = Vector2(716, 18)
+	hud.hp1.size = Vector2(452, 36)
+	hud.hp1.cor = Color(0.35, 0.92, 0.42)
+	hud.hp1.invertida = true
+	raiz_ui.add_child(hud.hp1)
+	hud.mp0 = BarraChanfrada.new()
+	hud.mp0.position = Vector2(116, 58)
+	hud.mp0.size = Vector2(362, 24)
+	hud.mp0.cor = Color(0.35, 0.68, 1.0)
+	hud.mp0.segmentada = true
+	raiz_ui.add_child(hud.mp0)
+	hud.mp1 = BarraChanfrada.new()
+	hud.mp1.position = Vector2(802, 58)
+	hud.mp1.size = Vector2(362, 24)
+	hud.mp1.cor = Color(0.78, 0.48, 1.0)
+	hud.mp1.segmentada = true
+	hud.mp1.invertida = true
+	raiz_ui.add_child(hud.mp1)
+	hud.retrato0 = retrato_emoldurado(lutadores[0].id, Vector2(18, 12), 84, Color(0.5, 0.9, 1))
+	hud.retrato1 = retrato_emoldurado(lutadores[1].id, Vector2(1178, 12), 84, Color(1, 0.55, 0.45))
+	hud.nome0 = rotulo(lutadores[0].nome, 23, Color.WHITE, Vector2(126, 84))
+	hud.nome1 = rotulo(lutadores[1].nome, 23, Color.WHITE, Vector2(716, 84), null, 448)
 	hud.nome1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hud.timer = rotulo("99", 44, Color(1, 0.9, 0.5), Vector2(590, 14), null, 100)
-	hud.combo = rotulo("", 34, Color(1, 0.75, 0.3), Vector2(60, 150))
-	hud.info = rotulo(info_modo(), 22, Color(0.95, 0.95, 1), Vector2(440, 84), null, 400)
-	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(190, 240), null, 900)
-	botao("✕", Rect2(1212, 100, 56, 52), func() -> void: mostrar_menu(), Color(0.35, 0.12, 0.12, 0.9), 26)
-	# controles touch
-	botao_touch("◀", Rect2(24, 596, 92, 92), "esq")
-	botao_touch("▶", Rect2(128, 596, 92, 92), "dir")
-	botao_touch("⬆", Rect2(76, 492, 92, 92), "pulo")
-	var acoes := [["ATQ", "atq"], ["PESADO", "pesado"], ["DASH", "dash"],
-		["CARREGAR", "carregar"], ["ESP 1", "esp1"], ["ESP 2", "esp2"],
-		["DEFESA", "defesa"], ["ULTIMATE", "ult"], ["TROCAR", "tag"]]
-	for i in acoes.size():
-		var x := 872.0 + (i % 3) * 132.0
-		var y := 404.0 + (i / 3) * 104.0
-		var cor := Color(0.6, 0.35, 0.05, 0.92) if acoes[i][1] == "ult" else Color(0.16, 0.12, 0.38, 0.88)
-		botao_touch(acoes[i][0], Rect2(x, y, 122, 94), acoes[i][1], cor)
+	# timer central
+	var moldura_timer := Panel.new()
+	moldura_timer.position = Vector2(578, 8)
+	moldura_timer.size = Vector2(124, 78)
+	moldura_timer.add_theme_stylebox_override("panel", estilo_caixa(Color(0.06, 0.05, 0.16, 0.92), 16, Color(0.95, 0.78, 0.38), 3))
+	raiz_ui.add_child(moldura_timer)
+	hud.timer = rotulo("99", 54, Color(1, 0.9, 0.5), Vector2(578, 14), null, 124)
+	hud.combo0 = rotulo("", 46, Color(1, 0.78, 0.3), Vector2(36, 150), null, 300)
+	hud.combo0.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	hud.combo1 = rotulo("", 46, Color(1, 0.55, 0.45), Vector2(944, 150), null, 300)
+	hud.combo1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud.info = rotulo(info_modo(), 21, Color(0.95, 0.95, 1), Vector2(440, 90), null, 400)
+	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(140, 238), null, 1000)
+	anuncio.size = Vector2(1000, 110)
+	hud.banco_nos = []
+	atualizar_banco_hud()
+	botao("⏸", Rect2(716, 118, 54, 50), func() -> void: alternar_pausa(), Color(0.16, 0.12, 0.38, 0.9), 26)
+	criar_controles()
+
+func atualizar_banco_hud() -> void:
+	if not hud.has("banco_nos"):
+		return
+	for n in hud.banco_nos:
+		if is_instance_valid(n):
+			n.queue_free()
+	hud.banco_nos = []
+	for lado in 2:
+		for i in bancos[lado].size():
+			var x: float = 112.0 + i * 52.0 if lado == 0 else 1122.0 - i * 52.0
+			var r := retrato_emoldurado(bancos[lado][i], Vector2(x, 112), 44,
+				Color(0.5, 0.9, 1) if lado == 0 else Color(1, 0.55, 0.45))
+			hud.banco_nos.append(r)
 
 func info_modo() -> String:
 	match cfg_luta.modo:
 		"sobrevivencia": return "♾️ Sobrevivência — vitórias: %d" % int(cfg_luta.vitorias_seq)
 		"torneio": return "🏆 Torneio — luta %d de 4" % (int(cfg_luta.rodada) + 1)
-		"treino": return "🎯 Treino — aperte ✕ para sair"
+		"treino": return "🎯 Treino — ⏸ para sair"
 		"historia": return Dados.HISTORIA[int(cfg_luta.capitulo)][0]
 		_: return "%dv%d" % [cfg_luta.time.size(), cfg_luta.inimigos.size()]
 
-func botao_touch(texto: String, ret: Rect2, chave: String, cor := Color(0.16, 0.12, 0.38, 0.88)) -> void:
+func criar_controles() -> void:
+	# esquerda: direcional em setas + sopro/perseguição acima
+	botao_touch("◀", Vector2(76, 626), 47, "esq")
+	botao_touch("▶", Vector2(192, 626), 47, "dir")
+	botao_touch("⬆\nPULO", Vector2(134, 510), 44, "pulo")
+	botao_touch("💨\nSOPRO", Vector2(60, 408), 40, "sopro", Color(0.14, 0.34, 0.42, 0.85))
+	botao_touch("🎯\nDASH", Vector2(204, 408), 40, "dash", Color(0.14, 0.3, 0.5, 0.85))
+	# direita: punho grande no canto + arco de ações
+	botao_touch("👊\nATQ", Vector2(1192, 622), 62, "atq", Color(0.62, 0.24, 0.14, 0.9))
+	botao_touch("💥\nPESADO", Vector2(1196, 492), 46, "pesado", Color(0.55, 0.3, 0.12, 0.88))
+	botao_touch("🛡️\nDEFESA", Vector2(1072, 640), 45, "defesa", Color(0.16, 0.36, 0.5, 0.88))
+	botao_touch("✨\nLEVE", Vector2(1068, 520), 43, "esp1", Color(0.3, 0.22, 0.58, 0.88))
+	botao_touch("🔥\nRAJADA", Vector2(962, 622), 43, "rajada", Color(0.58, 0.3, 0.1, 0.88))
+	botao_touch("Z\nHAB.", Vector2(962, 502), 43, "esp2", Color(0.38, 0.2, 0.62, 0.9))
+	botao_touch("Z⚡\nULT", Vector2(1078, 402), 48, "ult", Color(0.66, 0.44, 0.06, 0.92))
+	botao_touch("🔋\nCARREGAR", Vector2(1200, 384), 40, "carregar", Color(0.18, 0.42, 0.3, 0.88))
+	botao_touch("🔄\nTROCAR", Vector2(872, 410), 36, "tag", Color(0.2, 0.2, 0.44, 0.85))
+
+func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor := Color(0.16, 0.12, 0.4, 0.85)) -> void:
 	var b := Button.new()
 	b.text = texto
-	b.position = ret.position
-	b.size = ret.size
-	b.add_theme_font_size_override("font_size", 21)
-	b.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
-	var e := StyleBoxFlat.new()
-	e.bg_color = cor
-	e.border_color = Color(0.9, 0.75, 0.35, 0.85)
-	e.set_border_width_all(3)
-	e.set_corner_radius_all(46)
-	b.add_theme_stylebox_override("normal", e)
-	var e2 := e.duplicate()
-	e2.bg_color = cor.lightened(0.35)
-	b.add_theme_stylebox_override("pressed", e2)
-	b.add_theme_stylebox_override("hover", e)
-	b.button_down.connect(func() -> void: botoes[chave] = true)
-	b.button_up.connect(func() -> void: botoes[chave] = false)
+	b.position = centro - Vector2(raio, raio)
+	b.size = Vector2(raio * 2, raio * 2)
+	b.pivot_offset = Vector2(raio, raio)
+	var fonte := 25 if raio >= 58 else (20 if raio >= 43 else 17)
+	if texto.length() > 9:
+		fonte -= 4
+	b.add_theme_font_size_override("font_size", fonte)
+	b.add_theme_color_override("font_color", Color(1, 0.97, 0.9))
+	b.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	b.add_theme_constant_override("shadow_offset_x", 1)
+	b.add_theme_constant_override("shadow_offset_y", 1)
+	b.add_theme_stylebox_override("normal", estilo_caixa(cor, int(raio), Color(1, 0.88, 0.55, 0.75), 3))
+	b.add_theme_stylebox_override("hover", estilo_caixa(cor, int(raio), Color(1, 0.88, 0.55, 0.75), 3))
+	b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.45), int(raio), Color(1, 0.95, 0.65), 4))
+	b.add_theme_stylebox_override("focus", estilo_caixa(Color(0, 0, 0, 0), int(raio), Color(0, 0, 0, 0), 0))
+	b.button_down.connect(func() -> void:
+		botoes[chave] = true
+		b.create_tween().tween_property(b, "scale", Vector2.ONE * 0.9, 0.06))
+	b.button_up.connect(func() -> void:
+		botoes[chave] = false
+		b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.1))
 	raiz_ui.add_child(b)
+	botoes_ui[chave] = b
 
 func tecla(codigos: Array) -> bool:
 	for c in codigos:
@@ -620,6 +1322,8 @@ func entrada_jogador() -> Dictionary:
 		"atq": botoes.get("atq", false) or tecla([KEY_J, KEY_Z]),
 		"pesado": botoes.get("pesado", false) or tecla([KEY_K, KEY_X]),
 		"dash": botoes.get("dash", false) or tecla([KEY_L, KEY_C]),
+		"sopro": botoes.get("sopro", false) or tecla([KEY_F, KEY_G]),
+		"rajada": botoes.get("rajada", false) or tecla([KEY_R, KEY_H]),
 		"carregar": botoes.get("carregar", false) or tecla([KEY_U, KEY_V]),
 		"esp1": botoes.get("esp1", false) or tecla([KEY_I, KEY_B]),
 		"esp2": botoes.get("esp2", false) or tecla([KEY_O, KEY_N]),
@@ -628,33 +1332,146 @@ func entrada_jogador() -> Dictionary:
 		"tag": botoes.get("tag", false) or tecla([KEY_T, KEY_TAB]),
 	}
 
+func alternar_pausa() -> void:
+	if tela != "luta" or estado_luta in ["vs", "fim"]:
+		return
+	if pausado:
+		fechar_pausa()
+		return
+	pausado = true
+	botoes.clear()
+	pausa_camada = Control.new()
+	pausa_camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	raiz_ui.add_child(pausa_camada)
+	var veu := ColorRect.new()
+	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veu.color = Color(0.02, 0.02, 0.07, 0.68)
+	pausa_camada.add_child(veu)
+	var p := Panel.new()
+	p.position = Vector2(440, 170)
+	p.size = Vector2(400, 390)
+	p.add_theme_stylebox_override("panel", estilo_caixa(Color(0.09, 0.07, 0.22, 0.98), 22, Color(0.95, 0.78, 0.38), 3))
+	pausa_camada.add_child(p)
+	rotulo("⏸ PAUSA", 44, Color(1, 0.85, 0.4), Vector2(440, 195), pausa_camada, 400)
+	var opcoes := [["▶ Continuar", func() -> void: fechar_pausa()],
+		["🔁 Reiniciar luta", func() -> void: iniciar_luta()],
+		["🏠 Menu principal", func() -> void: mostrar_menu()]]
+	for i in opcoes.size():
+		var b := Button.new()
+		b.text = opcoes[i][0]
+		b.position = Vector2(500, 275 + i * 88)
+		b.size = Vector2(280, 70)
+		b.add_theme_font_size_override("font_size", 27)
+		b.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
+		b.add_theme_stylebox_override("normal", estilo_caixa(Color(0.18, 0.14, 0.42, 0.97), 16))
+		b.add_theme_stylebox_override("hover", estilo_caixa(Color(0.26, 0.2, 0.56, 0.97), 16))
+		b.add_theme_stylebox_override("pressed", estilo_caixa(Color(0.34, 0.26, 0.68, 0.97), 16))
+		var acao: Callable = opcoes[i][1]
+		b.pressed.connect(func() -> void:
+			tocar("clique", 0.7)
+			acao.call())
+		pausa_camada.add_child(b)
+
+func fechar_pausa() -> void:
+	pausado = false
+	if pausa_camada and is_instance_valid(pausa_camada):
+		pausa_camada.queue_free()
+	pausa_camada = null
+
+# ---------- loop principal ----------
 func _process(delta: float) -> void:
+	tempo_global += delta
+	# sprites idle animados das telas fora da luta
+	for i in range(anim_ui.size() - 1, -1, -1):
+		var a: Dictionary = anim_ui[i]
+		if not is_instance_valid(a.no):
+			anim_ui.remove_at(i)
+			continue
+		a.t += delta
+		var pose := int(a.t / 0.48) % 2
+		if not a.nova:
+			pose = 0
+		a.atlas.region = Rect2(pose * a.fw, 0, a.fw, a.fh)
+		a.no.position.y = a.base_y + sin(tempo_global * 2.4 + a.fase) * 4.0
 	if tela != "luta" or lutadores.size() < 2:
 		return
+	if pausado:
+		return
+	var delta_real := delta / maxf(Engine.time_scale, 0.01)
+	# hitstop / câmera lenta breve
+	if hitstop_t > 0:
+		hitstop_t -= delta_real
+		if hitstop_t <= 0 and estado_luta != "ko":
+			Engine.time_scale = 1.0
 	if shake > 0:
-		shake = maxf(0, shake - delta * 60)
-		mundo.position = Vector2(rng.randf_range(-shake, shake), rng.randf_range(-shake, shake))
+		shake = maxf(0, shake - delta_real * 55.0)
+		mundo.position = Vector2(rng.randf_range(-shake, shake), rng.randf_range(-shake, shake) * 0.7)
 	else:
 		mundo.position = Vector2.ZERO
-	if anuncio and anuncio.modulate.a > 0 and estado_luta == "luta":
-		anuncio.modulate.a = maxf(0, anuncio.modulate.a - delta * 0.8)
-	if estado_luta == "intro":
-		intro_t -= delta
-		if intro_t <= 0:
-			estado_luta = "luta"
-		atualizar_hud()
-		return
-	if estado_luta == "ult":
-		ult_t -= delta
-		if ult_t <= 0:
-			executar_ultimate()
-		return
-	if estado_luta == "ko":
-		ko_t -= delta
-		atualizar_projeteis(delta)
-		if ko_t <= 0:
-			apos_ko()
-		return
+	if anuncio and is_instance_valid(anuncio) and anuncio.modulate.a > 0 and estado_luta == "luta":
+		anuncio.modulate.a = maxf(0, anuncio.modulate.a - delta * 0.75)
+	atualizar_parallax()
+	atualizar_fantasmas(delta)
+	atualizar_flutuantes(delta)
+	atualizar_baloes(delta)
+	match estado_luta:
+		"vs":
+			vs_t -= delta
+			if vs_t <= 0:
+				fim_vs()
+			atualizar_hud(delta)
+			return
+		"entrada":
+			atualizar_entrada(delta)
+			atualizar_hud(delta)
+			return
+		"prontos":
+			entrada_t += delta
+			for l in lutadores:
+				animar_idle(l, delta)
+			if entrada_t >= 0.75 and entrada_fase == 1:
+				entrada_fase = 2
+				entrada_t = 0.0
+				anunciar("⚔️ LUTEM! ⚔️", Color(1, 0.85, 0.4), true)
+				tocar("grito")
+				shake = maxf(shake, 4.0)
+			elif entrada_fase == 2 and entrada_t >= 0.45:
+				estado_luta = "luta"
+				for l in lutadores:
+					l.invuln_t = 0.0
+			atualizar_hud(delta)
+			return
+		"entrada_rapida":
+			atualizar_entrada(delta)
+			for l in lutadores:
+				if l.lado != entrada_rapida_lado and l.vivo:
+					animar_idle(l, delta)
+			if estado_luta == "entrada_rapida" and entrada_t > 1.35:
+				estado_luta = "luta"
+				for l in lutadores:
+					l.invuln_t = 0.0
+				anunciar("⚔️ LUTEM! ⚔️", Color(1, 0.85, 0.4), true)
+				tocar("grito", 0.8)
+			atualizar_hud(delta)
+			return
+		"ult":
+			ult_t -= delta_real
+			if ult_t <= 0:
+				executar_ultimate()
+			atualizar_hud(delta)
+			return
+		"ko", "celebracao":
+			ko_t -= delta_real
+			atualizar_ko(delta, delta_real)
+			atualizar_projeteis(delta)
+			atualizar_hud(delta)
+			if ko_t <= 0:
+				if estado_luta == "celebracao" or ko_por_tempo:
+					Engine.time_scale = 1.0
+					fim_da_luta(ko_vencedor)
+				else:
+					apos_ko()
+			return
 	if estado_luta != "luta":
 		return
 	tempo_luta -= delta
@@ -663,8 +1480,7 @@ func _process(delta: float) -> void:
 		fim_por_tempo()
 		return
 	tag_cd = maxf(0, tag_cd - delta)
-	var ent := entrada_jogador()
-	controlar(lutadores[0], lutadores[1], ent, delta)
+	controlar(lutadores[0], lutadores[1], entrada_jogador(), delta)
 	controlar_ia(lutadores[1], lutadores[0], delta)
 	for i in 2:
 		assist_t[i] -= delta
@@ -675,92 +1491,240 @@ func _process(delta: float) -> void:
 		if combo_t[i] <= 0:
 			combo[i] = 0
 	atualizar_projeteis(delta)
-	atualizar_flutuantes(delta)
-	if fundo:
-		fundo.position.x = W / 2 + (640.0 - lutadores[0].position.x) * 0.03
-	atualizar_hud()
+	atualizar_hud(delta)
 
-func atualizar_hud() -> void:
+func atualizar_parallax() -> void:
+	if lutadores.size() < 2:
+		return
+	var foco: float = (lutadores[0].position.x + lutadores[1].position.x) / 2.0 - W / 2.0
+	if fundo and is_instance_valid(fundo):
+		fundo.position.x = W / 2 - foco * 0.025
+	if fundo_mid and is_instance_valid(fundo_mid):
+		fundo_mid.position.x = W / 2 - foco * 0.06
+	if fundo_fg and is_instance_valid(fundo_fg):
+		fundo_fg.position.x = W / 2 - foco * 0.11
+
+func animar_idle(l: Lutador, delta: float) -> void:
+	l.pose_t -= delta
+	l.invuln_t = maxf(0.0, l.invuln_t - delta)
+	l.idle_t += delta
+	if l.pose_t <= 0:
+		l.set_pose(0 if int(l.idle_t / 0.48) % 2 == 0 else 1)
+	l.sprite.position.y = l.base_sprite_y + sin(tempo_global * 3.0 + l.lado * 1.7) * 3.0
+	ajustar_sombra(l)
+
+func atualizar_hud(delta := 0.0) -> void:
 	if hud.is_empty() or lutadores.size() < 2:
 		return
-	atualizar_barra(hud.hp0, lutadores[0].hp / lutadores[0].maxhp)
-	atualizar_barra(hud.hp1, lutadores[1].hp / lutadores[1].maxhp)
-	atualizar_barra(hud.mp0, lutadores[0].mana / 100.0)
-	atualizar_barra(hud.mp1, lutadores[1].mana / 100.0)
+	for i in 2:
+		var frac: float = lutadores[i].hp / lutadores[i].maxhp
+		if frac < hp_atrasado[i] - 0.001:
+			hp_atraso_t[i] += delta
+			if hp_atraso_t[i] > 0.45:
+				hp_atrasado[i] = maxf(frac, hp_atrasado[i] - delta * 0.32)
+		else:
+			hp_atrasado[i] = frac
+			hp_atraso_t[i] = 0.0
+	var hp0: BarraChanfrada = hud.hp0
+	var hp1: BarraChanfrada = hud.hp1
+	hp0.frac = lutadores[0].hp / lutadores[0].maxhp
+	hp0.frac_atrasada = hp_atrasado[0]
+	hp1.frac = lutadores[1].hp / lutadores[1].maxhp
+	hp1.frac_atrasada = hp_atrasado[1]
+	hp0.queue_redraw()
+	hp1.queue_redraw()
+	var mp0: BarraChanfrada = hud.mp0
+	var mp1: BarraChanfrada = hud.mp1
+	mp0.frac = lutadores[0].mana / 100.0
+	mp1.frac = lutadores[1].mana / 100.0
+	mp0.brilho = (0.5 + 0.5 * sin(tempo_global * 9.0)) if lutadores[0].mana >= 100 else 0.0
+	mp1.brilho = (0.5 + 0.5 * sin(tempo_global * 9.0)) if lutadores[1].mana >= 100 else 0.0
+	mp0.queue_redraw()
+	mp1.queue_redraw()
 	hud.timer.text = str(int(ceil(tempo_luta)))
-	var c := maxi(combo[0], combo[1])
-	hud.combo.text = ("%d HITS!" % c) if c >= 2 else ""
+	hud.timer.add_theme_color_override("font_color",
+		Color(1, 0.4, 0.35) if tempo_luta <= 10.0 and int(tempo_global * 4.0) % 2 == 0 else Color(1, 0.9, 0.5))
+	for i in 2:
+		var rot: Label = hud.combo0 if i == 0 else hud.combo1
+		if combo[i] >= 2:
+			rot.text = "%d HITS!" % combo[i]
+			if combo[i] != combo_mostrado[i]:
+				combo_mostrado[i] = combo[i]
+				rot.pivot_offset = rot.size / 2.0
+				rot.scale = Vector2.ONE * 1.55
+				rot.create_tween().tween_property(rot, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		else:
+			rot.text = ""
+			combo_mostrado[i] = 0
+	# botão de ultimate brilha com mana cheia; trocar apagado sem banco
+	if botoes_ui.has("ult") and is_instance_valid(botoes_ui.ult):
+		var cheio: bool = lutadores[0].mana >= 100
+		botoes_ui.ult.modulate = Color(1.35, 1.2, 0.8) if cheio and int(tempo_global * 6.0) % 2 == 0 else Color.WHITE
+	if botoes_ui.has("tag") and is_instance_valid(botoes_ui.tag):
+		botoes_ui.tag.modulate.a = 1.0 if not bancos[0].is_empty() else 0.35
 
+# ---------- controle do lutador ----------
 func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void:
 	if not l.vivo:
 		return
 	l.atk_cd = maxf(0, l.atk_cd - delta)
+	l.sopro_cd = maxf(0, l.sopro_cd - delta)
 	l.hurt_t = maxf(0, l.hurt_t - delta)
+	l.invuln_t = maxf(0, l.invuln_t - delta)
 	l.pose_t -= delta
-	l.mana = minf(100, l.mana + delta * 3.2)
 	var no_chao := l.position.y >= CHAO - 1
-	l.defendendo = bool(ent.defesa) and no_chao
+	l.defendendo = bool(ent.get("defesa", false)) and no_chao and l.hurt_t <= 0
 	l.escudo.visible = l.defendendo
-	l.carregando = bool(ent.carregar) and no_chao and not l.defendendo
+	if l.defendendo:
+		var pulso := 1.0 + sin(tempo_global * 10.0) * 0.04
+		l.escudo.scale = Vector2.ONE * pulso * l.escala
+	l.carregando = bool(ent.get("carregar", false)) and no_chao and not l.defendendo and l.hurt_t <= 0
 	l.aura.emitting = l.carregando
+	l.anel_aura.visible = l.carregando
 	if l.carregando:
 		l.mana = minf(100, l.mana + delta * 26)
-		if rng.randf() < delta * 2:
+		l.anel_aura.scale = Vector2.ONE * l.escala * (1.0 + sin(tempo_global * 14.0) * 0.16)
+		shake = maxf(shake, 1.1)
+		if rng.randf() < delta * 9.0:
+			poeira_chao(l.position, 2)
+		if rng.randf() < delta * 2.0:
 			tocar("carregar", 0.35)
+	elif not bool(ent.get("rajada", false)):
+		l.mana = minf(100, l.mana + delta * 3.2)
 	var mov := 0
-	if ent.esq: mov -= 1
-	if ent.dir: mov += 1
+	if ent.get("esq", false): mov -= 1
+	if ent.get("dir", false): mov += 1
+	var rajando := bool(ent.get("rajada", false)) and l.mana > 1.0 and l.hurt_t <= 0 and not l.defendendo and not l.carregando
 	if l.dash_t > 0:
 		l.dash_t -= delta
-		l.position.x += l.dash_dir * 950.0 * delta
-		if rng.randf() < 0.7:
-			particulas(l.position + Vector2(0, -90), l.cor, 2, 60)
-	elif mov != 0 and not l.defendendo and not l.carregando and l.hurt_t <= 0:
+		l.position.x += l.dash_dir * 980.0 * delta
+		l.fantasma_t -= delta
+		if l.fantasma_t <= 0:
+			l.fantasma_t = 0.032
+			afterimage(l)
+	elif mov != 0 and not l.defendendo and not l.carregando and not rajando and l.hurt_t <= 0:
 		l.dir = mov
 		l.position.x += mov * l.vel * delta
-		if no_chao and l.pose_t <= 0:
-			l.set_pose(1 if l.pose != 1 else 2)
-			l.pose_t = 0.16
-	elif no_chao and l.hurt_t <= 0 and l.pose_t <= 0:
-		l.set_pose(6 if l.hurt_t > 0 else 0)
-	if ent.pulo and not l.get_meta("pulo_segurado", false):
 		if no_chao:
-			l.vy = -880
+			l.andar_t += delta
+			l.poeira_t -= delta
+			if l.poeira_t <= 0:
+				l.poeira_t = 0.24
+				poeira_chao(l.position, 2)
+	# empurrão físico (knockback / sopro)
+	if absf(l.vx) > 1.0:
+		l.position.x += l.vx * delta
+		l.vx = move_toward(l.vx, 0.0, (1700.0 if no_chao else 500.0) * delta)
+	if bool(ent.get("pulo", false)) and not l.get_meta("pulo_segurado", false) and l.hurt_t <= 0 and not l.defendendo:
+		if no_chao:
+			l.vy = -900
 			l.pulos = 1
+			poeira_chao(l.position, 6)
 			tocar("pulo", 0.6)
 		elif l.pulos < 2:
-			l.vy = -760
+			l.vy = -780
 			l.pulos = 2
-			particulas(l.position + Vector2(0, -30), Color(0.8, 0.9, 1), 10, 120)
+			particulas(l.position + Vector2(0, -26), Color(0.8, 0.9, 1), 12, 140)
 			tocar("pulo", 0.6)
-	l.set_meta("pulo_segurado", bool(ent.pulo))
-	# gravidade
+	l.set_meta("pulo_segurado", bool(ent.get("pulo", false)))
+	# gravidade + pouso
 	if l.position.y < CHAO or l.vy < 0:
-		l.vy += 2200.0 * delta
+		var vy_antes := l.vy
+		l.vy += 2250.0 * delta
 		l.position.y += l.vy * delta
 		if l.position.y >= CHAO:
 			l.position.y = CHAO
 			l.vy = 0
 			l.pulos = 0
-		elif l.hurt_t <= 0:
-			l.set_pose(3)
+			if vy_antes > 520.0:
+				poeira_chao(l.position, 12)
+				achatamento(l)
 	l.position.x = clampf(l.position.x, 70, 1210)
+	if l.position.x <= 70.0 or l.position.x >= 1210.0:
+		l.vx = 0.0
 	# ações (borda de subida)
-	acao_borda(l, alvo, ent, "atq", func() -> void: atacar(l, alvo, false))
-	acao_borda(l, alvo, ent, "pesado", func() -> void: atacar(l, alvo, true))
-	acao_borda(l, alvo, ent, "dash", func() -> void: dash(l, alvo))
-	acao_borda(l, alvo, ent, "esp1", func() -> void: especial(l, alvo, 0))
-	acao_borda(l, alvo, ent, "esp2", func() -> void: especial(l, alvo, 1))
-	acao_borda(l, alvo, ent, "ult", func() -> void: ultimate(l, alvo))
+	acao_borda(l, ent, "atq", func() -> void: atacar(l, alvo, false))
+	acao_borda(l, ent, "pesado", func() -> void: atacar(l, alvo, true))
+	acao_borda(l, ent, "dash", func() -> void: dash(l, alvo))
+	acao_borda(l, ent, "sopro", func() -> void: sopro(l, alvo))
+	acao_borda(l, ent, "esp1", func() -> void: especial(l, alvo, 0))
+	acao_borda(l, ent, "esp2", func() -> void: especial(l, alvo, 1))
+	acao_borda(l, ent, "ult", func() -> void: ultimate(l, alvo))
 	if l.eh_jogador:
-		acao_borda(l, alvo, ent, "tag", func() -> void: trocar(0))
+		acao_borda(l, ent, "tag", func() -> void: trocar(0))
+	# rajada contínua (segurar)
+	if rajando:
+		l.dir = 1 if alvo.position.x >= l.position.x else -1
+		l.rajada_t -= delta
+		if l.rajada_t <= 0:
+			l.rajada_t = 0.1
+			l.mana = maxf(0.0, l.mana - 2.4)
+			l.set_pose(12 if l.combo_idx % 2 == 0 else 8)
+			l.combo_idx += 1
+			l.pose_t = 0.12
+			lancar_projetil(l, alvo, l.magia * 0.13, 850.0, 11.0, l.cor, "", false, 0.95)
+			if rng.randf() < 0.5:
+				tocar("feitico", 0.32)
+	# pose final por prioridade
+	no_chao = l.position.y >= CHAO - 1
 	if l.hurt_t > 0:
+		l.set_pose(15)
+	elif l.pose_t > 0:
+		pass  # mantém pose da ação
+	elif l.defendendo:
+		l.set_pose(14)
+	elif l.carregando:
+		l.set_pose(12)
+	elif l.dash_t > 0:
+		l.set_pose(7)
+	elif not no_chao:
 		l.set_pose(6)
-	elif l.pose_t <= 0 and no_chao and mov == 0:
-		l.set_pose(0)
+	elif mov != 0:
+		l.set_pose(2 + int(l.andar_t / 0.13) % 4)
+	else:
+		l.idle_t += delta
+		l.set_pose(0 if int(l.idle_t / 0.48) % 2 == 0 else 1)
 	l.sprite.flip_h = l.dir < 0
+	l.sprite.position.y = l.base_sprite_y + (sin(tempo_global * 3.0 + l.lado * 1.7) * 3.0 if no_chao and mov == 0 and l.hurt_t <= 0 else 0.0)
+	if l.hurt_t > 0.12:
+		l.sprite.modulate = Color(1.5, 0.55, 0.5)
+	elif l.invuln_t > 0 and estado_luta == "luta":
+		l.sprite.modulate.a = 0.55 + 0.45 * absf(sin(tempo_global * 16.0))
+	else:
+		l.sprite.modulate = Color.WHITE
+	ajustar_sombra(l)
 
-func acao_borda(l: Lutador, _alvo: Lutador, ent: Dictionary, chave: String, fn: Callable) -> void:
+func achatamento(l: Lutador) -> void:
+	var base := l.escala_sprite
+	l.sprite.scale = Vector2(base * 1.14, base * 0.84)
+	var tw := l.sprite.create_tween()
+	tw.tween_property(l.sprite, "scale", Vector2.ONE * base, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+func afterimage(l: Lutador) -> void:
+	var g := Sprite2D.new()
+	g.texture = l.sprite.texture
+	g.region_enabled = true
+	g.region_rect = l.sprite.region_rect
+	g.flip_h = l.sprite.flip_h
+	g.scale = l.sprite.scale
+	g.position = l.position + Vector2(0, l.base_sprite_y)
+	g.modulate = Color(l.cor.r, l.cor.g, l.cor.b, 0.5)
+	g.z_index = -2
+	mundo.add_child(g)
+	fantasmas.append({"no": g, "vida": 0.3, "vida_max": 0.3})
+
+func atualizar_fantasmas(delta: float) -> void:
+	for i in range(fantasmas.size() - 1, -1, -1):
+		var f: Dictionary = fantasmas[i]
+		f.vida -= delta
+		if not is_instance_valid(f.no) or f.vida <= 0:
+			if is_instance_valid(f.no):
+				f.no.queue_free()
+			fantasmas.remove_at(i)
+			continue
+		f.no.modulate.a = 0.5 * clampf(f.vida / f.vida_max, 0.0, 1.0)
+
+func acao_borda(l: Lutador, ent: Dictionary, chave: String, fn: Callable) -> void:
 	var agora := bool(ent.get(chave, false))
 	var antes := bool(l.get_meta("b_" + chave, false))
 	l.set_meta("b_" + chave, agora)
@@ -768,73 +1732,105 @@ func acao_borda(l: Lutador, _alvo: Lutador, ent: Dictionary, chave: String, fn: 
 		fn.call()
 
 func dash(l: Lutador, alvo: Lutador) -> void:
-	if l.atk_cd > 0:
+	if l.atk_cd > 0 or l.hurt_t > 0:
 		return
 	l.atk_cd = 0.45
 	l.dash_t = 0.22
+	l.fantasma_t = 0.0
 	# perseguição: dash em direção ao oponente se estiver longe
 	l.dash_dir = signi(int(alvo.position.x - l.position.x)) if absf(alvo.position.x - l.position.x) > 240 else l.dir
 	if l.dash_dir == 0:
 		l.dash_dir = l.dir
 	l.dir = l.dash_dir
+	l.set_pose(7)
+	l.pose_t = 0.24
 	tocar("dash", 0.7)
 
 func atacar(l: Lutador, alvo: Lutador, pesado: bool) -> void:
-	if l.atk_cd > 0 or l.defendendo or l.carregando or not l.vivo:
+	if l.atk_cd > 0 or l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0:
 		return
 	l.atk_cd = 0.62 if pesado else 0.34
-	l.set_pose(4)
-	l.pose_t = 0.22
+	l.dir = 1 if alvo.position.x >= l.position.x else -1
+	if pesado:
+		l.set_pose(11)
+	else:
+		l.set_pose(8 + l.combo_idx % 3)
+		l.combo_idx += 1
+	l.pose_t = 0.24 if pesado else 0.2
 	tocar("grito", 0.45)
 	var dist := absf(alvo.position.x - l.position.x)
-	var alcance := 175.0 if pesado else 150.0
-	if dist <= alcance and absf(alvo.position.y - l.position.y) < 150:
+	var alcance := 195.0 if pesado else 172.0
+	if dist <= alcance and absf(alvo.position.y - l.position.y) < 175:
 		var dano := l.poder * (1.05 if pesado else 0.55) * rng.randf_range(0.9, 1.15)
-		aplicar_dano(alvo, dano, l, 260.0 if pesado else 120.0)
+		aplicar_dano(alvo, dano, l, 300.0 if pesado else 140.0, pesado)
 	else:
-		# golpe de varinha à distância curta vira faísca
-		particulas(l.position + Vector2(l.dir * 80, -120), l.cor, 5, 140)
+		particulas(l.position + Vector2(l.dir * 95, -150), l.cor, 6, 160)
+
+func sopro(l: Lutador, alvo: Lutador) -> void:
+	if l.sopro_cd > 0 or l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0:
+		return
+	l.sopro_cd = 1.15
+	l.dir = 1 if alvo.position.x >= l.position.x else -1
+	l.set_pose(12)
+	l.pose_t = 0.3
+	tocar("dash", 0.9)
+	# cone de vento
+	for i in 16:
+		var dist := rng.randf_range(50.0, 330.0)
+		particulas(l.position + Vector2(l.dir * dist, -140 + rng.randf_range(-70, 70)),
+			Color(0.85, 0.95, 1, 0.85), 1, 220)
+	var dist_alvo := absf(alvo.position.x - l.position.x)
+	if dist_alvo <= 360.0 and absf(alvo.position.y - l.position.y) < 210.0:
+		aplicar_dano(alvo, 9.0, l, 560.0)
+		anunciar("💨 SOPRO!", Color(0.8, 0.95, 1))
 
 func especial(l: Lutador, alvo: Lutador, idx: int) -> void:
 	var custo := 30.0 if idx == 0 else 45.0
-	if l.atk_cd > 0 or l.mana < custo or not l.vivo:
+	if l.atk_cd > 0 or l.mana < custo or not l.vivo or l.hurt_t > 0:
 		return
 	l.mana -= custo
 	l.atk_cd = 0.55
-	l.set_pose(5)
-	l.pose_t = 0.3
+	l.set_pose(12)
+	l.pose_t = 0.32
 	l.dir = 1 if alvo.position.x >= l.position.x else -1
 	var nome_feitico: String = Dados.LUTADORES[l.id][8 + idx]
-	anunciar(nome_feitico + "!", l.cor.lightened(0.3))
-	tocar("feitico")
-	lancar_projetil(l, alvo, l.magia * (0.85 if idx == 0 else 1.25), 760.0, 17.0, l.cor, nome_feitico)
+	anunciar(nome_feitico + "!", l.cor.lightened(0.35))
+	tocar("feitico" if idx == 0 else "feitico_pesado")
+	lancar_projetil(l, alvo, l.magia * (0.85 if idx == 0 else 1.25), 780.0, 19.0, l.cor, nome_feitico)
 
 func ultimate(l: Lutador, alvo: Lutador) -> void:
 	if l.mana < 100 or estado_luta != "luta" or not l.vivo:
 		return
 	l.mana = 0
-	l.set_pose(5)
-	l.pose_t = 0.5
+	l.set_pose(13)
+	l.pose_t = 0.6
 	estado_luta = "ult"
 	ult_t = 1.25
 	ult_pendente = {"atacante": l, "alvo": alvo}
 	tocar("ultimate")
-	shake = 7
-	# cutscene de ultimate: retrato grande + nome
+	shake = 8
 	var camada := Control.new()
 	camada.name = "ult_camada"
 	camada.set_anchors_preset(Control.PRESET_FULL_RECT)
 	camada.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	raiz_ui.add_child(camada)
+	var escurece := ColorRect.new()
+	escurece.set_anchors_preset(Control.PRESET_FULL_RECT)
+	escurece.color = Color(0.02, 0.01, 0.08, 0.0)
+	escurece.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	camada.add_child(escurece)
+	escurece.create_tween().tween_property(escurece, "color:a", 0.58, 0.25)
 	var faixa := ColorRect.new()
-	faixa.position = Vector2(0, 250)
-	faixa.size = Vector2(W, 220)
-	faixa.color = Color(0.05, 0.03, 0.12, 0.88)
+	faixa.position = Vector2(0, 248)
+	faixa.size = Vector2(W, 224)
+	faixa.color = Color(0.05, 0.03, 0.14, 0.9)
 	camada.add_child(faixa)
-	retrato(l.id, Vector2(120 if l.lado == 0 else 800, 190), 340, camada)
-	rotulo(Dados.LUTADORES[l.id][10] + "!", 58, Color(1, 0.85, 0.35),
-		Vector2(480 if l.lado == 0 else 60, 320), camada, 740)
-	rotulo(l.nome, 30, Color.WHITE, Vector2(480 if l.lado == 0 else 60, 400), camada, 740)
+	var retr := retrato(l.id, Vector2(-360.0 if l.lado == 0 else W, 185), 350, camada)
+	retr.create_tween().tween_property(retr, "position:x", 110.0 if l.lado == 0 else 820.0, 0.32).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	rotulo(Dados.LUTADORES[l.id][10] + "!", 60, Color(1, 0.85, 0.35),
+		Vector2(490 if l.lado == 0 else 50, 318), camada, 740)
+	rotulo(l.nome, 32, Color.WHITE, Vector2(490 if l.lado == 0 else 50, 402), camada, 740)
+	particulas(l.position + Vector2(0, -140), l.cor, 34, 300)
 
 func executar_ultimate() -> void:
 	var camada := raiz_ui.get_node_or_null("ult_camada")
@@ -845,48 +1841,75 @@ func executar_ultimate() -> void:
 	var alvo: Lutador = ult_pendente.alvo
 	if not is_instance_valid(l) or not is_instance_valid(alvo):
 		return
-	shake = 14
-	lancar_projetil(l, alvo, l.magia * 2.6, 980.0, 42.0, l.cor.lightened(0.25), Dados.LUTADORES[l.id][10], true)
-	particulas(l.position + Vector2(l.dir * 90, -130), l.cor, 40, 320)
+	shake = 16
+	l.set_pose(13)
+	l.pose_t = 0.45
+	# feixe grosso + projétil gigante
+	var origem := l.position + Vector2(l.dir * 95, -155 * l.escala)
+	var destino := alvo.position + Vector2(0, -125 * alvo.escala)
+	var feixe := Polygon2D.new()
+	var dirv := (destino - origem).normalized()
+	var perp := Vector2(-dirv.y, dirv.x)
+	feixe.polygon = PackedVector2Array([origem + perp * 34, destino + perp * 52,
+		destino - perp * 52, origem - perp * 34])
+	feixe.color = Color(l.cor.r, l.cor.g, l.cor.b, 0.55)
+	feixe.z_index = 15
+	mundo.add_child(feixe)
+	fantasmas.append({"no": feixe, "vida": 0.38, "vida_max": 0.38})
+	var nucleo_feixe := Polygon2D.new()
+	nucleo_feixe.polygon = PackedVector2Array([origem + perp * 13, destino + perp * 20,
+		destino - perp * 20, origem - perp * 13])
+	nucleo_feixe.color = Color(1, 1, 1, 0.75)
+	nucleo_feixe.z_index = 16
+	mundo.add_child(nucleo_feixe)
+	fantasmas.append({"no": nucleo_feixe, "vida": 0.38, "vida_max": 0.38})
+	lancar_projetil(l, alvo, l.magia * 2.6, 1020.0, 58.0, l.cor.lightened(0.25), Dados.LUTADORES[l.id][10], true)
+	particulas(origem, l.cor, 46, 360)
 
-func lancar_projetil(l: Lutador, alvo: Lutador, dano: float, velocidade: float, raio: float, cor: Color, nome_feitico := "", ult := false) -> void:
+func lancar_projetil(l: Lutador, alvo: Lutador, dano: float, velocidade: float, raio: float, cor: Color, nome_feitico := "", ult := false, vida := 2.2) -> void:
 	var no := Node2D.new()
-	var centro := l.position + Vector2(l.dir * 85, -135 * l.escala)
+	var centro := l.position + Vector2(l.dir * 92, -150 * l.escala)
 	no.position = centro
-	var alvo_pos := alvo.position + Vector2(0, -110 * alvo.escala)
+	no.z_index = 12
+	var alvo_pos := alvo.position + Vector2(0, -125 * alvo.escala)
 	var dirv := (alvo_pos - centro).normalized()
 	if dirv == Vector2.ZERO:
 		dirv = Vector2(l.dir, 0)
-	var nucleo := Polygon2D.new()
 	var pts := PackedVector2Array()
-	for i in 16:
-		var a := TAU * i / 16.0
+	for i in 18:
+		var a := TAU * i / 18.0
 		pts.append(Vector2(cos(a), sin(a)) * raio)
-	nucleo.polygon = pts
-	nucleo.color = cor.lightened(0.35)
-	no.add_child(nucleo)
 	var brilho := Polygon2D.new()
 	brilho.polygon = pts
-	brilho.scale = Vector2.ONE * 1.9
-	brilho.color = Color(cor.r, cor.g, cor.b, 0.30)
+	brilho.scale = Vector2.ONE * 2.1
+	brilho.color = Color(cor.r, cor.g, cor.b, 0.3)
 	no.add_child(brilho)
+	var nucleo := Polygon2D.new()
+	nucleo.polygon = pts
+	nucleo.color = cor.lightened(0.4)
+	no.add_child(nucleo)
+	var miolo := Polygon2D.new()
+	miolo.polygon = pts
+	miolo.scale = Vector2.ONE * 0.45
+	miolo.color = Color(1, 1, 1, 0.92)
+	no.add_child(miolo)
 	var rastro := CPUParticles2D.new()
-	rastro.amount = 26
-	rastro.lifetime = 0.4
+	rastro.amount = 30 if ult else 20
+	rastro.lifetime = 0.42
 	rastro.direction = -dirv
-	rastro.spread = 24.0
-	rastro.initial_velocity_min = 40.0
-	rastro.initial_velocity_max = 110.0
+	rastro.spread = 22.0
+	rastro.initial_velocity_min = 50.0
+	rastro.initial_velocity_max = 130.0
 	rastro.scale_amount_min = 3.0
-	rastro.scale_amount_max = 7.0
+	rastro.scale_amount_max = 8.0 if ult else 6.0
 	rastro.color = cor
 	no.add_child(rastro)
 	if nome_feitico.contains("Patrono") or nome_feitico.contains("Patronum"):
-		var cervo := rotulo("🦌", 64, Color(0.85, 0.95, 1), Vector2(-32, -40), no)
+		var cervo := rotulo("🦌", 84, Color(0.85, 0.95, 1), Vector2(-42, -52), no)
 		cervo.modulate.a = 0.95
 	mundo.add_child(no)
 	projeteis.append({"no": no, "vel": dirv * velocidade, "dano": dano, "lado": l.lado,
-		"raio": raio, "cor": cor, "ult": ult, "vida": 2.2})
+		"raio": raio, "cor": cor, "ult": ult, "vida": vida})
 
 func atualizar_projeteis(delta: float) -> void:
 	for i in range(projeteis.size() - 1, -1, -1):
@@ -896,58 +1919,119 @@ func atualizar_projeteis(delta: float) -> void:
 			projeteis.remove_at(i)
 			continue
 		no.position += p.vel * delta
+		no.rotation += delta * 6.0
 		p.vida -= delta
 		var alvo: Lutador = lutadores[1 - int(p.lado)]
-		var acertou: bool = alvo.vivo and no.position.distance_to(alvo.position + Vector2(0, -110 * alvo.escala)) < p.raio + 52.0
+		var acertou: bool = alvo.vivo and no.position.distance_to(alvo.position + Vector2(0, -125 * alvo.escala)) < p.raio + 58.0
 		if acertou:
-			aplicar_dano(alvo, p.dano, lutadores[int(p.lado)], 340.0 if p.ult else 170.0)
-			particulas(no.position, p.cor, 34 if p.ult else 18, 300)
+			aplicar_dano(alvo, p.dano, lutadores[int(p.lado)], 380.0 if p.ult else 190.0, bool(p.ult))
+			impacto_visual(no.position, p.cor, 90.0 if p.ult else 48.0)
 			no.queue_free()
 			projeteis.remove_at(i)
-		elif p.vida <= 0 or no.position.x < -80 or no.position.x > W + 80 or no.position.y > CHAO + 30:
-			particulas(no.position, p.cor, 8, 160)
+		elif p.vida <= 0 or no.position.x < -90 or no.position.x > W + 90 or no.position.y > CHAO + 36:
+			particulas(no.position, p.cor, 9, 170)
 			no.queue_free()
 			projeteis.remove_at(i)
 
-func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float) -> void:
-	if not alvo.vivo or estado_luta == "ko":
+func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float, forte := false) -> void:
+	if not alvo.vivo or estado_luta in ["ko", "celebracao", "fim", "vs", "entrada", "ult"]:
+		return
+	if alvo.invuln_t > 0 and estado_luta == "luta":
 		return
 	if cfg_luta.modo == "treino" and alvo.lado == 1:
 		dano = minf(dano, maxf(0.0, alvo.hp - 1.0))
 	var defendido := alvo.defendendo
 	if defendido:
 		dano *= 0.18
-		tocar("defesa", 0.8)
-		particulas(alvo.position + Vector2(0, -110), Color(0.6, 0.9, 1), 12, 200)
+		tocar("defesa", 0.85)
+		particulas(alvo.position + Vector2(0, -135), Color(0.6, 0.9, 1), 16, 240)
+		impacto_visual(alvo.position + Vector2(-atacante.dir * 70, -140), Color(0.6, 0.9, 1), 40.0)
 	else:
-		tocar("impacto", 0.85)
+		tocar("impacto", 0.9 if forte else 0.75)
+		impacto_visual(alvo.position + Vector2(0, -140 * alvo.escala), atacante.cor, 62.0 if forte else 38.0)
 	alvo.hp = maxf(0, alvo.hp - dano)
-	alvo.hurt_t = 0.28 if not defendido else 0.1
-	alvo.position.x = clampf(alvo.position.x + atacante.dir * empurrao * 0.14, 70, 1210)
+	alvo.hurt_t = 0.3 if not defendido else 0.1
+	alvo.set_pose(15)
+	alvo.pose_t = 0.28
+	alvo.vx = atacante.dir * empurrao * (0.45 if defendido else 1.9)
+	if forte and not defendido:
+		alvo.vy = minf(alvo.vy, -260.0)
+		hitstop(0.09)
 	atacante.mana = minf(100, atacante.mana + 5)
 	alvo.mana = minf(100, alvo.mana + 4)
 	combo[atacante.lado] += 1
 	combo_t[atacante.lado] = 1.6
-	flutuante(alvo.position + Vector2(-30, -215 * alvo.escala), "-%d" % int(dano),
+	flutuante(alvo.position + Vector2(-32, -262 * alvo.escala), "-%d" % int(dano),
 		Color(0.7, 0.9, 1) if defendido else Color(1, 0.85, 0.35))
-	shake = maxf(shake, 4.0)
+	shake = maxf(shake, clampf(dano / 5.0, 3.0, 15.0))
 	atualizar_hud()
 	if alvo.hp <= 0:
-		ko(alvo)
+		ko(alvo, atacante)
+
+func hitstop(dur: float) -> void:
+	if estado_luta == "ko":
+		return
+	Engine.time_scale = 0.06
+	hitstop_t = dur
+
+func flash_tela(cor: Color, alfa: float) -> void:
+	var f := ColorRect.new()
+	f.set_anchors_preset(Control.PRESET_FULL_RECT)
+	f.color = Color(cor.r, cor.g, cor.b, alfa)
+	f.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	raiz_ui.add_child(f)
+	var tw := f.create_tween()
+	tw.tween_property(f, "color:a", 0.0, 0.32)
+	tw.tween_callback(f.queue_free)
+
+func impacto_visual(pos: Vector2, cor: Color, raio: float) -> void:
+	var estrela := Polygon2D.new()
+	var pts := PackedVector2Array()
+	for i in 16:
+		var a := TAU * i / 16.0
+		var r := raio if i % 2 == 0 else raio * 0.38
+		pts.append(Vector2(cos(a), sin(a)) * r)
+	estrela.polygon = pts
+	estrela.color = Color(1, 0.92, 0.6, 0.95)
+	estrela.position = pos
+	estrela.rotation = rng.randf() * TAU
+	estrela.z_index = 25
+	mundo.add_child(estrela)
+	estrela.scale = Vector2.ONE * 0.4
+	estrela.create_tween().tween_property(estrela, "scale", Vector2.ONE * 1.25, 0.16)
+	fantasmas.append({"no": estrela, "vida": 0.2, "vida_max": 0.2})
+	particulas(pos, cor.lightened(0.3), 18, 340)
 
 func flutuante(pos: Vector2, texto: String, cor: Color) -> void:
-	var l := rotulo(texto, 34, cor, pos, mundo)
+	var l := rotulo(texto, 36, cor, pos, mundo)
+	l.z_index = 35
 	flutuantes.append({"no": l, "vida": 0.85})
 
 func atualizar_flutuantes(delta: float) -> void:
 	for i in range(flutuantes.size() - 1, -1, -1):
 		var f: Dictionary = flutuantes[i]
+		if not is_instance_valid(f.no):
+			flutuantes.remove_at(i)
+			continue
 		f.vida -= delta
-		f.no.position.y -= 85 * delta
+		f.no.position.y -= 88 * delta
 		f.no.modulate.a = clampf(f.vida / 0.85, 0, 1)
 		if f.vida <= 0:
 			f.no.queue_free()
 			flutuantes.remove_at(i)
+
+func atualizar_baloes(delta: float) -> void:
+	for i in range(baloes.size() - 1, -1, -1):
+		var b: Dictionary = baloes[i]
+		if not is_instance_valid(b.no):
+			baloes.remove_at(i)
+			continue
+		b.vida -= delta
+		if b.vida < 0.4:
+			b.no.modulate.a = clampf(b.vida / 0.4, 0, 1)
+		if b.vida <= 0:
+			b.no.queue_free()
+			baloes.remove_at(i)
 
 func particulas(pos: Vector2, cor: Color, qtd: int, velocidade: float) -> void:
 	var p := CPUParticles2D.new()
@@ -962,14 +2046,32 @@ func particulas(pos: Vector2, cor: Color, qtd: int, velocidade: float) -> void:
 	p.initial_velocity_max = velocidade
 	p.gravity = Vector2(0, 520)
 	p.scale_amount_min = 3.0
-	p.scale_amount_max = 7.0
+	p.scale_amount_max = 7.5
 	p.color = cor
+	p.z_index = 18
 	p.emitting = true
 	mundo.add_child(p)
-	var t := get_tree().create_timer(0.8)
-	t.timeout.connect(func() -> void:
-		if is_instance_valid(p):
-			p.queue_free())
+	p.finished.connect(p.queue_free)
+
+func poeira_chao(pos: Vector2, qtd: int) -> void:
+	var p := CPUParticles2D.new()
+	p.position = Vector2(pos.x, CHAO - 4)
+	p.amount = qtd
+	p.one_shot = true
+	p.explosiveness = 0.9
+	p.lifetime = 0.6
+	p.direction = Vector2(0, -1)
+	p.spread = 75.0
+	p.initial_velocity_min = 40.0
+	p.initial_velocity_max = 150.0
+	p.gravity = Vector2(0, 130)
+	p.scale_amount_min = 4.0
+	p.scale_amount_max = 9.0
+	p.color = Color(0.82, 0.76, 0.66, 0.75)
+	p.z_index = 6
+	p.emitting = true
+	mundo.add_child(p)
+	p.finished.connect(p.queue_free)
 
 func assistencia(lado: int) -> void:
 	if bancos[lado].is_empty() or estado_luta != "luta":
@@ -978,13 +2080,17 @@ func assistencia(lado: int) -> void:
 	var dono: Lutador = lutadores[lado]
 	var alvo: Lutador = lutadores[1 - lado]
 	var fantasma := Sprite2D.new()
-	fantasma.texture = tex("res://assets/sprites/" + aliado_id + ".png")
+	var folha := tex("res://assets/sprites/" + aliado_id + ".png")
+	var nova := folha.get_width() >= 3000
+	var fw := folha.get_width() / (19.0 if nova else 8.0)
+	fantasma.texture = folha
 	fantasma.region_enabled = true
-	fantasma.region_rect = Rect2(5 * 96, 0, 96, 128)
-	fantasma.scale = Vector2.ONE * 1.4
-	fantasma.modulate.a = 0.75
+	fantasma.region_rect = Rect2((12 if nova else 5) * fw, 0, fw, folha.get_height())
+	fantasma.scale = Vector2.ONE * (ALTURA_LUTADOR / folha.get_height()) * 0.92
+	fantasma.modulate.a = 0.78
 	fantasma.flip_h = lado == 1
-	fantasma.position = dono.position + Vector2(-dono.dir * 95, -95)
+	fantasma.position = dono.position + Vector2(-dono.dir * 115, -128)
+	fantasma.z_index = -1
 	mundo.add_child(fantasma)
 	anunciar("Assistência de %s!" % Dados.LUTADORES[aliado_id][0], Color(0.85, 0.95, 1))
 	tocar("feitico", 0.7)
@@ -993,13 +2099,13 @@ func assistencia(lado: int) -> void:
 	falso.lado = lado
 	falso.dir = dono.dir
 	falso.escala = 1.0
-	falso.position = fantasma.position + Vector2(0, 95)
+	falso.position = fantasma.position + Vector2(0, 128)
 	falso.magia = float(Dados.LUTADORES[aliado_id][4])
-	lancar_projetil(falso, alvo, falso.magia * 0.6, 720.0, 14.0, Dados.LUTADORES[aliado_id][7])
-	var t := get_tree().create_timer(0.65)
-	t.timeout.connect(func() -> void:
-		if is_instance_valid(fantasma):
-			fantasma.queue_free())
+	lancar_projetil(falso, alvo, falso.magia * 0.6, 740.0, 15.0, Dados.LUTADORES[aliado_id][7])
+	falso.free()
+	var tw := fantasma.create_tween()
+	tw.tween_interval(0.7)
+	tw.tween_callback(fantasma.queue_free)
 
 func trocar(lado: int) -> void:
 	if bancos[lado].is_empty() or tag_cd > 0 or estado_luta != "luta":
@@ -1011,32 +2117,106 @@ func trocar(lado: int) -> void:
 	var novo := criar_lutador(proximo_id, lado, atual.position.x)
 	novo.hp = novo.maxhp
 	novo.mana = atual.mana
-	particulas(atual.position + Vector2(0, -100), atual.cor, 26, 260)
+	novo.invuln_t = 0.7
+	novo.set_pose(18)
+	novo.pose_t = 0.45
+	particulas(atual.position + Vector2(0, -130), atual.cor, 30, 300)
+	particulas(novo.position + Vector2(0, -130), novo.cor, 30, 300)
 	atual.queue_free()
 	lutadores[lado] = novo
+	hp_atrasado[lado] = 1.0
 	anunciar("Vai, %s!" % novo.nome, Color(0.85, 0.95, 1))
 	tocar("dash")
-	# atualiza retrato/nome do HUD
-	if lado == 0:
-		hud.nome0.text = novo.nome
-	else:
-		hud.nome1.text = novo.nome
+	tocar("feitico", 0.6)
+	atualizar_nome_retrato_hud(lado)
+	atualizar_banco_hud()
 	atualizar_hud()
 
-func ko(perdedor: Lutador) -> void:
+func atualizar_nome_retrato_hud(lado: int) -> void:
+	var l: Lutador = lutadores[lado]
+	if lado == 0:
+		hud.nome0.text = l.nome
+		hud.retrato0.get_meta("retrato").texture = tex("res://assets/portraits/" + l.id + ".png")
+	else:
+		hud.nome1.text = l.nome
+		hud.retrato1.get_meta("retrato").texture = tex("res://assets/portraits/" + l.id + ".png")
+
+# ---------- K.O. / vitória / derrota ----------
+func ko(perdedor: Lutador, atacante: Lutador) -> void:
+	var camada_ult := raiz_ui.get_node_or_null("ult_camada")
+	if camada_ult:
+		camada_ult.queue_free()
 	perdedor.vivo = false
-	perdedor.set_pose(7)
 	perdedor.aura.emitting = false
+	perdedor.escudo.visible = false
+	perdedor.defendendo = false
+	perdedor.set_pose(15)
+	perdedor.vx = atacante.dir * 640.0
+	perdedor.vy = -640.0
+	perdedor.quicou = 0
 	estado_luta = "ko"
-	ko_t = 1.5
-	Engine.time_scale = 0.35
-	anunciar("💥 K.O.! 💥", Color(1, 0.45, 0.35))
+	ko_t = 3.0
+	ko_vencedor = atacante.lado
+	ko_por_tempo = false
+	Engine.time_scale = 0.32
+	hitstop_t = 0.55
+	anunciar("💥 K.O.! 💥", Color(1, 0.45, 0.35), true)
+	flash_tela(Color.WHITE, 0.75)
 	tocar("ko")
-	shake = 16
-	particulas(perdedor.position + Vector2(0, -110), Color(1, 0.8, 0.4), 46, 380)
+	shake = 17
+	impacto_visual(perdedor.position + Vector2(0, -140), Color(1, 0.8, 0.4), 95.0)
+	particulas(perdedor.position + Vector2(0, -140), Color(1, 0.8, 0.4), 52, 420)
+	atacante.set_pose(17)
+	atacante.pose_t = 2.6
+
+func atualizar_ko(delta: float, delta_real: float) -> void:
+	# câmera lenta só no começo; depois volta ao normal p/ a celebração
+	if hitstop_t <= 0 and Engine.time_scale < 1.0:
+		Engine.time_scale = minf(1.0, Engine.time_scale + delta_real * 1.6)
+	var perdedor: Lutador = lutadores[1 - ko_vencedor]
+	var vencedor: Lutador = lutadores[ko_vencedor]
+	if estado_luta == "ko" and not perdedor.vivo:
+		# voo com física + quiques com poeira
+		perdedor.vy += 2250.0 * delta
+		perdedor.position.x += perdedor.vx * delta
+		perdedor.position.y += perdedor.vy * delta
+		perdedor.sprite.rotation = clampf(perdedor.vx * 0.0006, -0.5, 0.5) * (1.0 if perdedor.position.y < CHAO else 0.0)
+		if perdedor.position.y >= CHAO:
+			perdedor.position.y = CHAO
+			if absf(perdedor.vy) > 330.0 and perdedor.quicou < 2:
+				perdedor.quicou += 1
+				perdedor.vy = -absf(perdedor.vy) * 0.42
+				perdedor.vx *= 0.55
+				poeira_chao(perdedor.position, 18)
+				shake = maxf(shake, 5.0)
+				tocar("impacto", 0.55)
+			else:
+				perdedor.vy = 0.0
+				perdedor.vx = move_toward(perdedor.vx, 0.0, 900.0 * delta)
+				perdedor.sprite.rotation = 0.0
+				perdedor.set_pose(16)
+				perdedor.estrelas.visible = true
+		perdedor.position.x = clampf(perdedor.position.x, 60, 1220)
+		ajustar_sombra(perdedor)
+	if perdedor.estrelas.visible:
+		perdedor.estrelas.rotation = sin(tempo_global * 5.0) * 0.22
+		perdedor.estrelas.position.y = -86.0 + sin(tempo_global * 6.0) * 6.0
+	# vencedor comemora + frase
+	if vencedor.vivo:
+		vencedor.pose_t -= delta
+		if vencedor.pose_t <= 0:
+			vencedor.set_pose(17)
+			vencedor.pose_t = 0.4
+		vencedor.sprite.position.y = vencedor.base_sprite_y + absf(sin(tempo_global * 5.0)) * -7.0
+		ajustar_sombra(vencedor)
+		if ko_t < 2.35 and not vencedor.get_meta("frase_vitoria", false):
+			vencedor.set_meta("frase_vitoria", true)
+			balao(vencedor, frase(vencedor.id, 1))
+			tocar("vitoria", 0.55)
 
 func apos_ko() -> void:
 	Engine.time_scale = 1.0
+	hitstop_t = 0.0
 	var perdedor: Lutador = lutadores[0] if not lutadores[0].vivo else lutadores[1]
 	var lado := perdedor.lado
 	if not bancos[lado].is_empty():
@@ -1045,13 +2225,17 @@ func apos_ko() -> void:
 		novo.mana = 40
 		perdedor.queue_free()
 		lutadores[lado] = novo
-		if lado == 0:
-			hud.nome0.text = novo.nome
-		else:
-			hud.nome1.text = novo.nome
-		estado_luta = "intro"
-		intro_t = 1.1
-		anunciar("⚔️ LUTEM! ⚔️")
+		hp_atrasado[lado] = 1.0
+		combo = [0, 0]
+		atualizar_nome_retrato_hud(lado)
+		atualizar_banco_hud()
+		# entrada rápida do membro que entra
+		estado_luta = "entrada_rapida"
+		entrada_rapida_lado = lado
+		entrada_t = 0.0
+		entrada_fase = 0
+		preparar_entrada(novo, 0.0, 0.75)
+		anunciar("⚔️ %s entra!" % novo.nome, Color(0.9, 0.95, 1))
 		atualizar_hud()
 		return
 	fim_da_luta(1 - lado)
@@ -1059,13 +2243,22 @@ func apos_ko() -> void:
 func fim_por_tempo() -> void:
 	var f0: float = lutadores[0].hp / lutadores[0].maxhp
 	var f1: float = lutadores[1].hp / lutadores[1].maxhp
-	anunciar("⏰ TEMPO!", Color(1, 0.9, 0.5))
-	fim_da_luta(0 if f0 >= f1 else 1)
+	ko_vencedor = 0 if f0 >= f1 else 1
+	ko_por_tempo = true
+	estado_luta = "celebracao"
+	ko_t = 2.2
+	anunciar("⏰ TEMPO!", Color(1, 0.9, 0.5), true)
+	tocar("ko", 0.7)
+	lutadores[ko_vencedor].set_pose(17)
+	lutadores[ko_vencedor].pose_t = 2.0
+	lutadores[1 - ko_vencedor].set_pose(15)
+	lutadores[1 - ko_vencedor].pose_t = 2.0
 
 func fim_da_luta(vencedor_lado: int) -> void:
 	estado_luta = "fim"
 	Engine.time_scale = 1.0
 	var venceu := vencedor_lado == 0
+	vencedor_id = lutadores[vencedor_lado].id if lutadores.size() > vencedor_lado else ""
 	resultado_moedas = 0
 	if venceu:
 		save.vitorias = int(save.vitorias) + 1
@@ -1080,6 +2273,7 @@ func fim_da_luta(vencedor_lado: int) -> void:
 	else:
 		resultado_moedas = 25
 		save.moedas = int(save.moedas) + resultado_moedas
+		tocar("cura", 0.5)
 	salvar()
 	if cfg_luta.modo == "historia" and venceu:
 		var cap: Array = Dados.HISTORIA[int(cfg_luta.capitulo)]
@@ -1114,25 +2308,55 @@ func mostrar_resultado(venceu: bool) -> void:
 		titulo = "👑 CAMPEÃO DO TORNEIO!"
 	if modo == "sobrevivencia":
 		titulo = "♾️ Você venceu %d lutas!" % int(cfg_luta.vitorias_seq)
-	painel_resultado(titulo, "+%d moedas 🪙  •  Saldo: %d" % [resultado_moedas, int(save.moedas)],
-		[["🔁 Revanche", func() -> void: iniciar_luta()],
-		 ["Seleção", func() -> void: mostrar_selecao()],
-		 ["Menu", func() -> void: mostrar_menu()]])
+	var opcoes: Array = [["🔁 Revanche", func() -> void: iniciar_luta()]]
+	if modo == "historia":
+		opcoes.append(["📖 Capítulos", func() -> void: mostrar_historia()])
+	else:
+		opcoes.append(["Seleção", func() -> void: mostrar_selecao()])
+	opcoes.append(["Menu", func() -> void: mostrar_menu()])
+	painel_resultado(titulo, "+%d moedas 🪙  •  Saldo: %d" % [resultado_moedas, int(save.moedas)], opcoes)
 
 func painel_resultado(titulo: String, texto: String, opcoes: Array) -> void:
-	painel(Rect2(340, 190, 600, 330))
-	rotulo(titulo, 48, Color(1, 0.85, 0.4), Vector2(340, 215), null, 600)
-	rotulo(texto, 26, Color.WHITE, Vector2(370, 290), null, 540)
+	if tela != "luta":
+		# veio da cutscene da história: monta fundo próprio
+		limpar()
+		tela = "resultado"
+		fundo_tela(String(cfg_luta.get("cenario", "patio")), 0.25)
+	else:
+		botoes.clear()
+	var veu := ColorRect.new()
+	veu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	veu.color = Color(0.02, 0.02, 0.08, 0.45)
+	veu.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	raiz_ui.add_child(veu)
+	painel(Rect2(215, 120, 850, 470))
+	if vencedor_id != "" and vencedor_id in Dados.LUTADORES:
+		var retr := retrato_emoldurado(vencedor_id, Vector2(255, 165), 270, Color(1, 0.85, 0.4))
+		retr.pivot_offset = Vector2(135, 135)
+		retr.scale = Vector2.ONE * 0.6
+		retr.create_tween().tween_property(retr, "scale", Vector2.ONE, 0.4).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+		sprite_ui(vencedor_id, Vector2(548, 225), 215)
+		rotulo(Dados.LUTADORES[vencedor_id][0], 26, Color(1, 0.92, 0.65), Vector2(245, 445), null, 290)
+		var fr := rotulo("“%s”" % frase(vencedor_id, 1), 20, Color(0.94, 0.94, 1), Vector2(540, 448), null, 220)
+		fr.size = Vector2(220, 64)
+	var tit := rotulo(titulo, 48, Color(1, 0.85, 0.4), Vector2(720, 155), null, 330)
+	tit.pivot_offset = Vector2(165, 40)
+	tit.scale = Vector2.ONE * 0.4
+	tit.create_tween().tween_property(tit, "scale", Vector2.ONE, 0.4).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	rotulo(texto, 26, Color.WHITE, Vector2(720, 250), null, 330)
+	rotulo("🪙 Saldo total: %d   •   🏆 Vitórias: %d" % [int(save.moedas), int(save.vitorias)],
+		23, Color(1, 0.9, 0.55), Vector2(720, 340), null, 330)
+	var largura_total := opcoes.size() * 205.0 - 15.0
 	for i in opcoes.size():
-		botao(opcoes[i][0], Rect2(400 + i * 175, 420, 165, 64), opcoes[i][1],
-			Color(0.55, 0.35, 0.1, 0.95) if i == 0 else Color(0.16, 0.12, 0.32, 0.95), 20)
+		botao(opcoes[i][0], Rect2(640.0 - largura_total / 2.0 + i * 205.0, 505, 190, 66), opcoes[i][1],
+			Color(0.62, 0.4, 0.1, 0.97) if i == 0 else Color(0.16, 0.12, 0.38, 0.97), 21)
 
 # ---------- IA ----------
 func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 	var dif := int(cfg_luta.dificuldade)
 	var ent := {"esq": false, "dir": false, "pulo": false, "atq": false, "pesado": false,
-		"dash": false, "carregar": false, "esp1": false, "esp2": false, "ult": false,
-		"defesa": false, "tag": false}
+		"dash": false, "sopro": false, "rajada": false, "carregar": false, "esp1": false,
+		"esp2": false, "ult": false, "defesa": false, "tag": false}
 	if dif < 0:  # treino: boneco parado, regenera
 		l.hp = minf(l.maxhp, l.hp + delta * 14)
 		controlar(l, alvo, ent, delta)
@@ -1146,11 +2370,11 @@ func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 		if l.mana >= 100 and rng.randf() < agressao:
 			l.ai_acao = "ult"
 		elif adist > 420:
-			l.ai_acao = ["aproximar", "aproximar", "dash", "esp1", "carregar"][rng.randi() % 5] if rng.randf() < agressao + 0.25 else "carregar"
-		elif adist > 170:
-			l.ai_acao = ["aproximar", "esp1", "esp2", "dash", "pulo"][rng.randi() % 5]
+			l.ai_acao = ["aproximar", "aproximar", "dash", "esp1", "carregar", "rajada"][rng.randi() % 6] if rng.randf() < agressao + 0.25 else "carregar"
+		elif adist > 180:
+			l.ai_acao = ["aproximar", "esp1", "esp2", "dash", "pulo", "rajada", "sopro"][rng.randi() % 7]
 		else:
-			l.ai_acao = ["atq", "atq", "pesado", "defesa", "recuar"][rng.randi() % 5]
+			l.ai_acao = ["atq", "atq", "pesado", "defesa", "recuar", "sopro"][rng.randi() % 6]
 		if alvo.atk_cd > 0.25 and adist < 260 and rng.randf() < [0.1, 0.3, 0.55, 0.8][dif]:
 			l.ai_acao = "defesa"
 	match l.ai_acao:
@@ -1170,6 +2394,8 @@ func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 		"atq": ent.atq = true
 		"pesado": ent.pesado = true
 		"dash": ent.dash = true
+		"sopro": ent.sopro = true
+		"rajada": ent.rajada = l.mana > 18.0
 		"esp1": ent.esp1 = true
 		"esp2": ent.esp2 = true
 		"ult": ent.ult = true

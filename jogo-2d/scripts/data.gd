@@ -59,3 +59,43 @@ const HISTORIA := [
 	 [["voldemort","Harry Potter. O menino que sobreviveu... vem morrer."],["harry","Acabou, Tom. Hoje a luz vence a escuridão."],["voldemort","Avada Kedavra aguarda você!"]],
 	 [["voldemort","Não... como pode..."],["harry","Porque eu nunca lutei sozinho. É o fim."]]],
 ]
+
+# tipo de animação de entrada por personagem (padrão: "aparatar")
+const ENTRADAS := {
+	"harry": "vassoura", "ron": "vassoura", "ginny": "vassoura", "cedric": "vassoura",
+	"fred": "vassoura", "george": "vassoura",
+	"dumbledore": "fenix", "albus_jovem": "fenix",
+	"voldemort": "fumaca_negra", "bellatrix": "fumaca_negra", "tom": "fumaca_negra",
+	"lucius": "fumaca_negra",
+	"hagrid": "salto", "dobby": "salto",
+}
+
+# frases [entrada, vitória] dos principais; resto usa FRASES_PADRAO
+const FRASES := {
+	"harry": ["Não vou recuar. Varinha a postos!", "A luz sempre vence no fim."],
+	"ron": ["Eita... tá, eu consigo! Por Gryffindor!", "Viu só? Eu disse que conseguia!"],
+	"hermione": ["Já li tudo sobre duelos. Vamos começar.", "Conhecimento é a melhor magia."],
+	"ginny": ["Sai da frente, que eu sou rápida!", "Nem viu de onde veio, né?"],
+	"luna": ["Os nargles disseram que hoje é um bom dia.", "Foi divertido. Os nargles aplaudiram."],
+	"neville": ["Eu... eu não tenho mais medo!", "Isso foi por todos nós!"],
+	"draco": ["Você vai se arrepender de me enfrentar.", "Como esperado de um Malfoy."],
+	"cedric": ["Que vença o melhor, com honra.", "Um duelo justo. Obrigado."],
+	"fred": ["Prepare-se para o espetáculo!", "E o público vai ao delírio!"],
+	"george": ["Trouxe uns truques da loja...", "Gemialidades agradece a preferência!"],
+	"dobby": ["Dobby veio ajudar Harry Potter!", "Dobby é um elfo livre e vitorioso!"],
+	"sirius": ["Senti falta de uma boa briga!", "O Almofadinhas ainda morde!"],
+	"lupin": ["Calma... respire... e duela.", "Controle é tudo, meu jovem."],
+	"mcgonagall": ["Comportem-se. Ou enfrentem as consequências.", "Cinco pontos para Gryffindor."],
+	"hagrid": ["Não devia ter mexido comigo!", "Isso aí! Ninguém mexe com meus amigos!"],
+	"moody": ["VIGILÂNCIA CONSTANTE!", "Nunca baixe a guarda. Nunca."],
+	"umbridge": ["Hem, hem. Ordem e disciplina!", "O Ministério aprova este resultado."],
+	"lucius": ["Você sabe com quem está falando?", "A pureza sempre prevalece."],
+	"bellatrix": ["Ora, ora... quer brincar comigo?", "HAHAHA! Que delícia!"],
+	"snape": ["Sua arrogância será sua ruína.", "Hmph. Previsível."],
+	"tom": ["Eu sou o futuro, e você é passado.", "A grandeza aguarda os poderosos."],
+	"albus_jovem": ["O fogo azul sempre encontra o caminho.", "A chama não se apaga tão fácil."],
+	"dumbledore": ["Não tema a escuridão, meu jovem.", "O amor é a magia mais poderosa."],
+	"voldemort": ["Você ousa desafiar Lord Voldemort?", "Ninguém escapa da morte... ninguém."],
+	"harry_mestre": ["Eu domino as Relíquias. E não tenho medo.", "Nem a morte me detém agora."],
+}
+const FRASES_PADRAO := ["Prepare-se para o duelo!", "A vitória é minha!"]
