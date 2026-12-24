@@ -1,25 +1,38 @@
-# Sumarius — RPG de Ação de Magia (Godot 4 / Vulkan no Android)
+# Sumarius — RPG de Ação de Magia (Godot 4 / OpenGL no Android)
 
 RPG de ação em terceira pessoa para celular, mundo aberto 3D, magia elemental,
 sistema de Honra (-100 a +100), grimório com 120 magias, 5 áreas de dominação,
 facções rivais, multiplayer ENet e painel admin do desenvolvedor.
 
-> **Sobre "engine própria Vulkan":** este repositório entrega o jogo **jogável
-> hoje** em Godot 4 com o renderizador **Mobile**, que no Android roda sobre
-> **Vulkan** nativo do aparelho. O projeto da engine própria em C++/NDK
-> (command buffers, descriptor sets, compute shaders etc.) está projetado em
-> [`docs/ARQUITETURA_VULKAN.md`](docs/ARQUITETURA_VULKAN.md), com roadmap de
-> migração. Não é honesto chamar o protótipo de engine própria — ele é a base
-> jogável e testável da qual a engine própria pode nascer.
+> **OpenGL (troca pedida pelo desenvolvedor):** a partir da v1.1 o jogo usa o
+> renderizador **GL Compatibility**, que no Android roda sobre **OpenGL ES 3.0**
+> (antes era Mobile/Vulkan). OpenGL ES funciona em mais aparelhos e o visual foi
+> reforçado com texturas procedurais, iluminação, névoa e partículas. O documento
+> [`docs/ARQUITETURA_VULKAN.md`](docs/ARQUITETURA_VULKAN.md) fica como registro
+> histórico/projeto futuro de engine própria — não é o renderizador atual.
 
 ## O que já funciona no jogo
 
-- **Mundo aberto 3D procedural** (sem assets externos): Escola de Magia
-  (alvos de treino de XP + altares morais de Luz/Sombra), Castelo da Aurora,
-  Cidadela de Merlin, Forja de Vulcan, Porto das Brumas, vilarejo, lago,
-  floresta e montanhas.
+- **Mundo aberto 3D procedural** (sem assets externos) com texturas de ruído
+  (pedra, madeira, telha, grama), céu com nuvens à deriva, névoa de distância,
+  lago animado, fonte mágica, lanternas, grama/flores/pedras em MultiMesh e
+  poeira mágica ambiente: Escola de Magia (alvos de treino de XP + altares
+  morais de Luz/Sombra), Castelo da Aurora, Cidadela de Merlin, Forja de
+  Vulcan, Porto das Brumas, vilarejo, lago, floresta e montanhas nevadas.
+- **Personagem principal humano e articulado**: rosto (olhos, sobrancelhas,
+  nariz, boca), cabelo, diadema, túnica com cinto/faixa/emblema, capa,
+  braços e pernas segmentados com botas e varinha na mão. Animação procedural
+  de andar/correr, respiração, balanço da capa e gesto ao conjurar. Avatares
+  do multiplayer usam o mesmo modelo com cores diferentes.
+- **Inimigos pelo mundo** (21, além dos guardiões das áreas): **Magos
+  Sombrios** que atiram projéteis roxos, **Golens de Pedra** pesados de corpo
+  a corpo e **Espectros** voadores rápidos. Eles patrulham, perseguem quem
+  chega perto, atacam com recarga, têm barra de vida sobre a cabeça, dão
+  XP/cristais ao morrer e renascem depois de 45s. Todas as magias (projétil,
+  área, invocação, ilusão) funcionam contra eles.
 - **5 áreas disputadas** com portões que ficam dourados ao conquistar.
-  Guardiões ficam **presos dentro das áreas** — nenhum inimigo vagando.
+  Guardiões ficam **presos dentro das áreas** (os monstros comuns vagam
+  pelas estradas e arredores).
   Para dominar: derrote os guardiões e fique dentro da área até 100%.
   Missão contínua: após 90s os guardiões voltam e a área pode ser perdida.
 - **Facções**: Ordem da Luz, Cabala de Merlin e Terras de Vulcan, com
@@ -36,9 +49,11 @@ facções rivais, multiplayer ENet e painel admin do desenvolvedor.
   escudo, cura, teleporte curto, distração, invocação que ataca, dano em
   área e supremos).
 - **Varinhas especiais** (madeira + núcleo) desbloqueáveis por honra/cristais.
-- **HUD touch completo**: joystick virtual, arrastar para olhar, mira,
-  botões Conjurar/Pular/Interagir/Trocar magia, barras de vida, mana, XP,
-  domínio de área e honra reativa. No PC: WASD + Q/E giram a câmera,
+- **HUD touch novo**: cartão do jogador com barras em gradiente (vida, mana,
+  XP, honra, domínio), faixa de anúncios, missão atual, **minimapa** com
+  áreas e inimigos, joystick desenhado com botão central, mira elegante e
+  botões de ação circulares (Conjurar em destaque, Pular, Usar, Magia).
+  Arrastar na tela olha ao redor. No PC: WASD + Q/E giram a câmera,
   botão direito do mouse arrasta para olhar, **F** conjura, **R** troca
   magia, **T** interage, **G** grimório, **M** menu, Shift corre, Espaço pula.
 - **Progressão**: XP/nível, regeneração natural, save local em JSON
@@ -66,17 +81,16 @@ facções rivais, multiplayer ENet e painel admin do desenvolvedor.
 
 No PC é o mesmo: Godot 4.2+ → Importar → Play.
 
-## Vulkan: como garantir que está ativo
+## OpenGL: como garantir que está ativo
 
-- O projeto já vem com **renderizador Mobile**
-  (`rendering/renderer/rendering_method="mobile"` no `project.godot`).
-  No Android, o renderizador Mobile usa **Vulkan**; o "Compatibility"
-  usaria OpenGL ES. Não troque para Compatibility se quer Vulkan.
-- Aparelhos muito antigos sem Vulkan 1.1 podem não abrir o renderizador
-  Mobile; nesse caso, em Project Settings → Rendering → Renderer, mude
-  para Compatibility só para testar (perde o Vulkan).
-- Qualidade **Ultra** no Menu aumenta MSAA/sombras/glow. Vulkan ajuda no
-  desempenho, mas Ultra em aparelho fraco esquenta — ajuste no Menu.
+- O projeto vem com **renderizador GL Compatibility**
+  (`rendering/renderer/rendering_method="gl_compatibility"` no
+  `project.godot`). No Android isso usa **OpenGL ES 3.0**, que funciona em
+  praticamente qualquer celular atual — foi a troca pedida pelo
+  desenvolvedor na v1.1 (antes: Mobile/Vulkan).
+- Qualidade **Ultra** no Menu aumenta MSAA/sombras/glow e a distância da
+  névoa. Se o aparelho esquentar ou travar, baixe para Alto/Médio — o
+  seletor também reduz resolução e desliga sombras/vegetação no Baixo.
 
 ## Exportar APK (Android)
 
@@ -123,21 +137,22 @@ No PC é o mesmo: Godot 4.2+ → Importar → Play.
 ## Estrutura do projeto
 
 ```
-project.godot          # Mobile (Vulkan), paisagem, cena principal
+project.godot          # GL Compatibility (OpenGL ES 3.0), paisagem
 main.tscn              # cena mínima que carrega o script principal
 scripts/main.gd        # jogo inteiro: mundo, jogador, HUD, combate,
                        # honra, zonas, multiplayer, admin, save
 scripts/spells.gd      # catálogo de 120 magias + varinhas + títulos
-scripts/world.gd       # construtores procedurais (castelos, árvores...)
-docs/ARQUITETURA_VULKAN.md  # projeto da engine própria Vulkan + roadmap
+scripts/world.gd       # texturas, humano, inimigos, castelos, natureza
+docs/ARQUITETURA_VULKAN.md  # documento histórico/futuro (engine própria)
 icon.svg
 ```
 
 ## Limites conhecidos
 
-- Visual 3D estilizado procedural (primitivas com materiais/luz/sombra),
-  não fotorrealista. Realismo exigiria modelos/texturas de artista e,
-  no limite, a engine própria projetada no doc.
+- Visual 3D procedural reforçado (texturas geradas por código, iluminação,
+  névoa, partículas), mas ainda estilizado — não é fotorrealista nem usa
+  modelos de artista. OpenGL ES 3.0 (Compatibility) não tem os efeitos
+  avançados do renderizador Mobile/Vulkan (SSAO, reflexos de tela etc.).
 - Sem servidor dedicado: multiplayer é P2P com anfitrião (ver acima).
 - Save é local (JSON no aparelho), sem conta/nuvem.
 - Não testado em aparelho físico pela equipe do protótipo: teste no seu

@@ -1,5 +1,5 @@
 extends Node3D
-## SUMARIUS — RPG de ação de magia em terceira pessoa (Godot 4, Mobile/Vulkan).
+## SUMARIUS — RPG de ação de magia em terceira pessoa (Godot 4, OpenGL ES 3.0).
 ## Mundo, jogador, HUD, combate, honra, grimório, multiplayer e admin
 ## são montados por código para o projeto abrir sem assets externos.
 
@@ -58,6 +58,15 @@ var zonas: Array = []
 var invocacao: Dictionary = {}
 var tempo := 0.0
 var qualidade := "Alto"
+var inimigos: Array = []
+var nuvens: Array = []
+var vegetacao: Node3D
+var agua_material: StandardMaterial3D
+var partes_jogador: Dictionary = {}
+var partes_remotos := {}
+var fase_anim := 0.0
+var conjurando_ate := 0.0
+var timer_minimapa := 0.0
 
 # --- HUD ---
 var hud: CanvasLayer
@@ -81,6 +90,8 @@ var campo_ip: LineEdit
 var campo_nome: LineEdit
 var rotulo_multi: Label
 var joystick_base: Control
+var joystick_visual: JoystickVisual
+var minimapa: Minimapa
 var joystick_vetor := Vector2.ZERO
 var joystick_ativo := false
 var toque_olhar_id := -1
@@ -90,6 +101,54 @@ var ultima_pos_toque := Vector2.ZERO
 var pares_remotos := {} # peer_id -> Node3D
 var timer_sync := 0.0
 
+# ============================================================ CONTROLES DESENHADOS (HUD)
+class Minimapa:
+	extends Control
+	var jogador_pos := Vector2.ZERO
+	var zonas_pos: Array = []
+	var inimigos_pos: Array = []
+	func _draw() -> void:
+		var centro := size * 0.5
+		var raio := minf(size.x, size.y) * 0.48
+		draw_circle(centro, raio, Color(0.05, 0.1, 0.14, 0.72))
+		draw_arc(centro, raio, 0, TAU, 48, Color(0.95, 0.78, 0.38, 0.95), 2.5)
+		draw_arc(centro, raio * 0.62, 0, TAU, 40, Color(1, 1, 1, 0.14), 1.0)
+		for z in zonas_pos:
+			var p: Vector2 = centro + (z["pos"] as Vector2) / 175.0 * raio
+			draw_circle(p, 7.0, z["cor"])
+			draw_arc(p, 7.0, 0, TAU, 20, Color(1, 1, 1, 0.7), 1.2)
+		for e in inimigos_pos:
+			var p2: Vector2 = centro + (e as Vector2) / 175.0 * raio
+			if centro.distance_to(p2) < raio - 3.0:
+				draw_circle(p2, 3.2, Color(1, 0.3, 0.3, 0.95))
+		var pj: Vector2 = centro + jogador_pos / 175.0 * raio
+		draw_circle(pj, 5.5, Color.WHITE)
+		draw_arc(pj, 8.5, 0, TAU, 24, Color(1, 0.88, 0.45), 2.0)
+
+class JoystickVisual:
+	extends Control
+	var vetor := Vector2.ZERO
+	var ativo := false
+	func _draw() -> void:
+		var centro := size * 0.5
+		draw_circle(centro, 78.0, Color(0.06, 0.08, 0.16, 0.42))
+		draw_arc(centro, 78.0, 0, TAU, 48, Color(0.95, 0.78, 0.38, 0.75), 2.5)
+		draw_arc(centro, 52.0, 0, TAU, 40, Color(1, 1, 1, 0.16), 1.2)
+		var knob := centro + vetor * 52.0
+		draw_circle(knob, 34.0, Color(0.32, 0.24, 0.62, 0.88) if ativo else Color(0.22, 0.2, 0.42, 0.78))
+		draw_arc(knob, 34.0, 0, TAU, 36, Color(1, 0.86, 0.48, 0.95), 2.5)
+		draw_circle(knob + Vector2(-9, -11), 9.0, Color(1, 1, 1, 0.35))
+
+class MiraVisual:
+	extends Control
+	func _draw() -> void:
+		var c := size * 0.5
+		draw_arc(c, 13.0, 0, TAU, 32, Color(1, 0.88, 0.5, 0.9), 2.0)
+		draw_circle(c, 2.4, Color(1, 0.95, 0.75, 0.98))
+		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			draw_line(c + d * 17.0, c + d * 25.0, Color(1, 0.88, 0.5, 0.85), 2.2)
+
+
 func _ready() -> void:
 	randomize()
 	catalogo = Spells.catalogo()
@@ -97,11 +156,12 @@ func _ready() -> void:
 	_montar_mundo()
 	_montar_jogador()
 	_montar_zonas_e_guardioes()
+	_montar_inimigos()
 	_montar_hud()
 	_carregar_save()
 	_aplicar_qualidade("Alto")
 	_atualizar_hud()
-	_anunciar("Bem-vindo a Sumarius! Domine as 5 áreas e forje sua honra.")
+	_anunciar("✦ Bem-vindo a Sumarius! Domine as áreas, derrote monstros e forje sua honra.")
 	multiplayer.peer_connected.connect(_ao_conectar_par)
 	multiplayer.peer_disconnected.connect(_ao_desconectar_par)
 
@@ -112,94 +172,177 @@ func _montar_ambiente() -> void:
 	env.background_mode = Environment.BG_SKY
 	var ceu := Sky.new()
 	var mat_ceu := ProceduralSkyMaterial.new()
-	mat_ceu.sky_top_color = Color(0.16, 0.3, 0.62)
-	mat_ceu.sky_horizon_color = Color(0.75, 0.72, 0.66)
-	mat_ceu.ground_bottom_color = Color(0.12, 0.16, 0.12)
-	mat_ceu.ground_horizon_color = Color(0.6, 0.58, 0.5)
+	mat_ceu.sky_top_color = Color(0.1, 0.32, 0.72)
+	mat_ceu.sky_horizon_color = Color(0.78, 0.82, 0.88)
+	mat_ceu.sky_curve = 0.09
+	mat_ceu.sky_energy_multiplier = 1.15
+	mat_ceu.ground_bottom_color = Color(0.1, 0.16, 0.11)
+	mat_ceu.ground_horizon_color = Color(0.62, 0.64, 0.58)
+	mat_ceu.sun_angle_max = 24.0
+	mat_ceu.sun_curve = 0.06
 	ceu.sky_material = mat_ceu
 	env.sky = ceu
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.7
+	env.ambient_light_energy = 0.62
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.7, 0.74, 0.8)
-	env.fog_density = 0.004
-	env.glow_enabled = true
+	env.fog_mode = Environment.FOG_MODE_DEPTH
+	env.fog_light_color = Color(0.72, 0.79, 0.88)
+	env.fog_light_energy = 0.9
+	env.fog_sun_scatter = 0.35
+	env.fog_depth_begin = 65.0
+	env.fog_depth_end = 285.0
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.03
+	env.adjustment_contrast = 1.07
+	env.adjustment_saturation = 1.18
+	env.glow_enabled = true
+	env.glow_intensity = 0.55
+	env.glow_strength = 0.9
 	ambiente.environment = env
 	add_child(ambiente)
 	sol = DirectionalLight3D.new()
-	sol.rotation_degrees = Vector3(-52, -35, 0)
-	sol.light_energy = 1.25
+	sol.rotation_degrees = Vector3(-50, -38, 0)
+	sol.light_color = Color(1, 0.94, 0.84)
+	sol.light_energy = 1.35
 	sol.shadow_enabled = true
+	sol.shadow_opacity = 0.72
+	sol.shadow_blur = 1.4
+	sol.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sol.directional_shadow_max_distance = 190.0
 	add_child(sol)
+	# Nuvens volumétricas simples deslizando pelo céu
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+	for i in 18:
+		var pos := Vector3(rng.randf_range(-220, 220), rng.randf_range(52, 78), rng.randf_range(-220, 220))
+		nuvens.append(World.nuvem(self, pos, rng.randf_range(1.1, 2.3)))
 
 func _aplicar_qualidade(nivel_qualidade: String) -> void:
 	qualidade = nivel_qualidade
 	var vp := get_viewport()
+	var env := ambiente.environment
 	match nivel_qualidade:
 		"Baixo":
-			vp.scaling_3d_scale = 0.6
+			vp.scaling_3d_scale = 0.62
 			vp.msaa_3d = Viewport.MSAA_DISABLED
 			sol.shadow_enabled = false
-			ambiente.environment.glow_enabled = false
+			env.glow_enabled = false
+			env.fog_depth_begin = 45.0
+			env.fog_depth_end = 190.0
+			if vegetacao:
+				vegetacao.visible = false
 		"Médio":
-			vp.scaling_3d_scale = 0.8
+			vp.scaling_3d_scale = 0.82
 			vp.msaa_3d = Viewport.MSAA_2X
 			sol.shadow_enabled = true
-			ambiente.environment.glow_enabled = false
+			sol.directional_shadow_max_distance = 120.0
+			env.glow_enabled = false
+			env.fog_depth_begin = 60.0
+			env.fog_depth_end = 250.0
+			if vegetacao:
+				vegetacao.visible = true
 		"Alto":
 			vp.scaling_3d_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_4X
 			sol.shadow_enabled = true
-			ambiente.environment.glow_enabled = true
+			sol.directional_shadow_max_distance = 190.0
+			env.glow_enabled = true
+			env.fog_depth_begin = 65.0
+			env.fog_depth_end = 285.0
+			if vegetacao:
+				vegetacao.visible = true
 		"Ultra":
 			vp.scaling_3d_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_8X
 			sol.shadow_enabled = true
-			ambiente.environment.glow_enabled = true
-			ambiente.environment.fog_density = 0.0025
-	_anunciar("Qualidade gráfica: " + nivel_qualidade)
+			sol.directional_shadow_max_distance = 260.0
+			env.glow_enabled = true
+			env.fog_depth_begin = 85.0
+			env.fog_depth_end = 340.0
+			if vegetacao:
+				vegetacao.visible = true
+	_anunciar("Qualidade gráfica: " + nivel_qualidade + " (OpenGL)")
 
-# ============================================================ MUNDO
 func _montar_mundo() -> void:
-	# Chão do mundo aberto (340x340) + lago + caminhos
-	World.caixa(self, Vector3(0, -0.5, 0), Vector3(340, 1, 340), Color(0.24, 0.45, 0.26), true)
-	World.cilindro(self, Vector3(-70, 0.06, 70), 26.0, 0.12, Color(0.16, 0.4, 0.65), false, 0.25)
-	World.caixa(self, Vector3(0, 0.03, 0), Vector3(8, 0.06, 300), Color(0.62, 0.55, 0.42))
-	World.caixa(self, Vector3(0, 0.03, 0), Vector3(300, 0.06, 8), Color(0.62, 0.55, 0.42))
-	# Montanhas ao redor (limite visual do mundo)
+	# Chão com textura de grama, lago animado, caminhos de pedra e praça
+	World.caixa(self, Vector3(0, -0.5, 0), Vector3(340, 1, 340), Color.WHITE, true, 0, World.mat_grama())
+	World.cilindro(self, Vector3(-70, 0.04, 70), 28.5, 0.1, Color(0.82, 0.74, 0.55), false, 0, World._material_texturizado("areia", Color(0.68, 0.58, 0.4), Color(0.9, 0.82, 0.62), 0.18, 17, 4.0, 0.95))
+	agua_material = World.mat_agua()
+	World.cilindro(self, Vector3(-70, 0.12, 70), 26.0, 0.14, Color.WHITE, false, 0, agua_material)
+	for i in 9:
+		var ang := float(i) / 9.0 * TAU
+		var pedra := World.esfera(self, Vector3(-70, 0, 70) + Vector3(sin(ang) * 27.5, 0.25, cos(ang) * 27.5), randf_range(0.7, 1.3), Color(0.5, 0.5, 0.52), 0, World.mat_pedra(Color(0.5, 0.5, 0.52)))
+		pedra.scale = Vector3(1, 0.6, 1)
+	World.caixa(self, Vector3(0, 0.04, 0), Vector3(8, 0.08, 300), Color.WHITE, false, 0, World.mat_caminho())
+	World.caixa(self, Vector3(0, 0.04, 0), Vector3(300, 0.08, 8), Color.WHITE, false, 0, World.mat_caminho())
+	for diagonal in [45.0, -45.0, 135.0, -135.0]:
+		var caminho := World.caixa(self, Vector3(sin(deg_to_rad(diagonal)) * 68.0, 0.03, cos(deg_to_rad(diagonal)) * 68.0), Vector3(5.5, 0.07, 150), Color.WHITE, false, 0, World.mat_caminho())
+		caminho.rotation.y = deg_to_rad(diagonal)
+	World.cilindro(self, Vector3(0, 0.07, 0), 13.0, 0.14, Color.WHITE, false, 0, World.mat_pedra(Color(0.66, 0.63, 0.58)))
+	World.torus(self, Vector3(0, 0.18, 0), 10.6, 11.4, Color(0.95, 0.78, 0.38), 0.8)
+	# Fonte mágica da praça central
+	World.cilindro(self, Vector3(0, 0.55, 0), 3.4, 1.1, Color(0.6, 0.6, 0.62), true, 0, World.mat_pedra(Color(0.6, 0.6, 0.62)), 3.0)
+	World.cilindro(self, Vector3(0, 1.05, 0), 3.0, 0.16, Color.WHITE, false, 0, agua_material)
+	World.cilindro(self, Vector3(0, 2.0, 0), 0.42, 2.2, Color(0.62, 0.62, 0.64), false, 0, World.mat_pedra(Color(0.62, 0.62, 0.64)))
+	World.esfera(self, Vector3(0, 3.5, 0), 0.75, Color(0.45, 0.8, 1), 2.2)
+	World.luz(self, Vector3(0, 3.8, 0), Color(0.5, 0.8, 1), 1.6, 20.0)
+	World.particulas(self, Vector3(0, 3.2, 0), Color(0.55, 0.85, 1), 42, 1.6, 1.1, 2.0, 0.06)
+	# Montanhas nevadas ao redor (limite visual do mundo)
+	var rng_mont := RandomNumberGenerator.new()
+	rng_mont.seed = 777
 	for i in 26:
 		var ang := float(i) / 26.0 * TAU
 		var pos := Vector3(sin(ang) * 168.0, 0, cos(ang) * 168.0)
-		World.cone(self, pos + Vector3(0, 16, 0), 26.0, 34.0, Color(0.38, 0.42, 0.5))
-		World.cone(self, pos + Vector3(0, 29, 0), 8.0, 10.0, Color(0.92, 0.95, 1.0))
+		var altura := rng_mont.randf_range(28.0, 42.0)
+		World.cone(self, pos + Vector3(0, altura * 0.5, 0), rng_mont.randf_range(22.0, 30.0), altura, Color(0.4, 0.44, 0.52), 0, World.mat_pedra(Color(0.4, 0.44, 0.52)), 9)
+		World.cone(self, pos + Vector3(0, altura * 0.86, 0), 8.5, altura * 0.3, Color(0.94, 0.96, 1.0), 0, World._material_texturizado("neve", Color(0.82, 0.88, 0.98), Color(1, 1, 1), 0.1, 3, 2.0, 0.55), 9)
 	# Floresta espalhada (determinística para todos verem o mesmo mundo)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 12345
-	for i in 130:
+	var arvores := 0
+	for i in 220:
+		if arvores >= 88:
+			break
 		var x := rng.randf_range(-155.0, 155.0)
 		var z := rng.randf_range(-155.0, 155.0)
-		if absf(x) < 14.0 or absf(z) < 14.0:
+		if absf(x) < 15.0 or absf(z) < 15.0:
 			continue
-		if Vector2(x + 70.0, z - 70.0).length() < 30.0:
+		if Vector2(x + 70.0, z - 70.0).length() < 32.0:
 			continue
-		World.arvore(self, Vector3(x, 0, z), rng.randf_range(0.8, 1.5))
+		World.arvore(self, Vector3(x, 0, z), rng.randf_range(0.85, 1.55))
+		arvores += 1
+	vegetacao = World.vegetacao_espalhada(self)
+	# Lanternas ao longo dos caminhos principais (poucas com luz real)
+	var lanternas_com_luz := 0
+	for eixo in range(-120, 121, 30):
+		if eixo == 0:
+			continue
+		World.lanterna(self, Vector3(5.2, 0, float(eixo)), lanternas_com_luz < 4)
+		World.lanterna(self, Vector3(float(eixo), 0, 5.2), false)
+		lanternas_com_luz += 1
+	# Poeira mágica / vaga-lumes ambientes
+	World.particulas(self, Vector3(0, 2.2, 30), Color(1, 0.88, 0.5), 55, 26.0, 0.55, 4.5, 0.055)
+	World.particulas(self, Vector3(-45, 2.4, -45), Color(0.65, 0.9, 1), 45, 30.0, 0.5, 4.5, 0.05)
+	World.particulas(self, Vector3(55, 2.4, 55), Color(1, 0.62, 0.4), 45, 30.0, 0.5, 4.5, 0.05)
 	# Regiões nomeadas
 	_regiao_escola(Vector3(0, 0, -95))
-	World.castelo(self, Vector3(-95, 0, -95), Color(0.82, 0.78, 0.7), Color(0.75, 0.55, 0.2), 1.15) # Castelo da Aurora
-	World.rotulo(self, Vector3(-95, 24, -95), "Castelo da Aurora", Color(1, 0.9, 0.6), 128)
-	World.castelo(self, Vector3(95, 0, -95), Color(0.32, 0.3, 0.42), Color(0.3, 0.16, 0.5), 1.15) # Cidadela de Merlin
-	World.rotulo(self, Vector3(95, 24, -95), "Cidadela de Merlin", Color(0.8, 0.65, 1), 128)
-	World.castelo(self, Vector3(95, 0, 95), Color(0.3, 0.26, 0.24), Color(0.8, 0.3, 0.12), 1.15) # Forja de Vulcan
-	World.rotulo(self, Vector3(95, 24, 95), "Forja de Vulcan", Color(1, 0.6, 0.35), 128)
+	World.castelo(self, Vector3(-95, 0, -95), Color(0.84, 0.79, 0.7), Color(0.78, 0.55, 0.18), 1.15) # Castelo da Aurora
+	World.rotulo(self, Vector3(-95, 25, -95), "Castelo da Aurora", Color(1, 0.9, 0.6), 128)
+	World.castelo(self, Vector3(95, 0, -95), Color(0.36, 0.33, 0.46), Color(0.32, 0.17, 0.55), 1.15) # Cidadela de Merlin
+	World.rotulo(self, Vector3(95, 25, -95), "Cidadela de Merlin", Color(0.82, 0.68, 1), 128)
+	World.castelo(self, Vector3(95, 0, 95), Color(0.34, 0.29, 0.26), Color(0.82, 0.3, 0.12), 1.15) # Forja de Vulcan
+	World.rotulo(self, Vector3(95, 25, 95), "Forja de Vulcan", Color(1, 0.62, 0.36), 128)
 	World.luz(self, Vector3(95, 8, 95), Color(1, 0.45, 0.15), 2.2, 34.0)
-	# Vilarejo central (casas simples)
-	for i in 7:
-		var pos := Vector3(-24.0 + float(i % 4) * 15.0, 0, 26.0 + float(i / 4) * 16.0)
-		World.caixa(self, pos + Vector3(0, 2.2, 0), Vector3(7, 4.4, 6), Color(0.78, 0.7, 0.58), true)
-		World.cone(self, pos + Vector3(0, 6.2, 0), 5.4, 3.6, Color(0.5, 0.28, 0.16))
-		World.caixa(self, pos + Vector3(0, 1.6, 3.05), Vector3(1.4, 3.2, 0.2), Color(0.3, 0.2, 0.12))
-	World.rotulo(self, Vector3(0, 13, 34), "Vilarejo de Sumarius", Color.WHITE, 110)
+	World.particulas(self, Vector3(95, 13, 95), Color(1, 0.55, 0.2), 40, 7.0, 1.5, 2.6, 0.07)
+	# Vilarejo central com casas detalhadas
+	var cores_casa := [Color(0.86, 0.78, 0.64), Color(0.8, 0.7, 0.6), Color(0.76, 0.8, 0.72), Color(0.88, 0.72, 0.62)]
+	var cores_telhado := [Color(0.55, 0.28, 0.16), Color(0.32, 0.36, 0.55), Color(0.5, 0.22, 0.28), Color(0.25, 0.45, 0.35)]
+	for i in 8:
+		var pos := Vector3(-27.0 + float(i % 4) * 17.0, 0, 28.0 + float(i / 4) * 18.0)
+		World.casa(self, pos, cores_casa[i % 4], cores_telhado[i % 4], 0.0 if i < 4 else PI)
+	World.rotulo(self, Vector3(0, 14, 36), "Vilarejo de Sumarius", Color.WHITE, 110)
 
 func _regiao_escola(centro: Vector3) -> void:
 	World.castelo(self, centro, Color(0.72, 0.68, 0.62), Color(0.2, 0.3, 0.62), 1.3)
@@ -278,6 +421,193 @@ func _gerar_guardioes(zona: Dictionary, quantidade: int) -> void:
 		})
 		zona["guardioes_vivos"] = int(zona["guardioes_vivos"]) + 1
 
+
+# ============================================================ INIMIGOS DO MUNDO
+func _montar_inimigos() -> void:
+	# 21 inimigos espalhados por estradas e arredores das regiões:
+	# magos sombrios (projétil), golens (corpo a corpo pesado) e espectros (rápidos).
+	var spawns := [
+		["mago", Vector3(18, 0, -38)], ["espectro", Vector3(-22, 0, -52)],
+		["golem", Vector3(34, 0, -70)], ["mago", Vector3(-48, 0, -30)],
+		["espectro", Vector3(52, 0, -44)], ["mago", Vector3(66, 0, -66)],
+		["golem", Vector3(-66, 0, -66)], ["espectro", Vector3(-38, 0, 52)],
+		["mago", Vector3(24, 0, 58)], ["golem", Vector3(58, 0, 40)],
+		["espectro", Vector3(72, 0, 66)], ["mago", Vector3(-58, 0, 34)],
+		["golem", Vector3(-34, 0, 118)], ["espectro", Vector3(16, 0, 96)],
+		["mago", Vector3(44, 0, 118)], ["espectro", Vector3(-96, 0, 42)],
+		["golem", Vector3(112, 0, -34)], ["mago", Vector3(-112, 0, -38)],
+		["espectro", Vector3(96, 0, 30)], ["mago", Vector3(-18, 0, 132)],
+		["golem", Vector3(8, 0, -132)],
+	]
+	for spawn in spawns:
+		_criar_inimigo(String(spawn[0]), spawn[1])
+
+func _stats_inimigo(tipo: String) -> Dictionary:
+	match tipo:
+		"mago":
+			return {"nome": "Mago Sombrio", "vida": 75.0, "dano": 13.0, "vel": 4.4, "alcance": 21.0, "aggro": 27.0, "xp": 38, "cristais": 9, "recarga": 2.3, "raio_acerto": 1.6, "altura": 3.9}
+		"golem":
+			return {"nome": "Golem de Pedra", "vida": 195.0, "dano": 19.0, "vel": 2.7, "alcance": 3.6, "aggro": 24.0, "xp": 58, "cristais": 14, "recarga": 1.7, "raio_acerto": 2.3, "altura": 4.1}
+		_:
+			return {"nome": "Espectro", "vida": 58.0, "dano": 11.0, "vel": 6.6, "alcance": 2.9, "aggro": 29.0, "xp": 32, "cristais": 7, "recarga": 1.25, "raio_acerto": 1.5, "altura": 3.8}
+
+func _criar_inimigo(tipo: String, pos: Vector3) -> void:
+	var stats := _stats_inimigo(tipo)
+	var escala_vida := 1.0 + float(nivel - 1) * 0.08
+	var partes: Dictionary
+	match tipo:
+		"mago":
+			partes = World.mago_sombrio(self)
+		"golem":
+			partes = World.golem(self)
+		_:
+			partes = World.espectro(self)
+	var raiz := partes["raiz"] as Node3D
+	raiz.position = pos
+	# Nome + barra de vida flutuante
+	var altura := float(stats["altura"])
+	World.rotulo(raiz, Vector3(0, altura + 0.55, 0), String(stats["nome"]), Color(1, 0.72, 0.6), 58)
+	var barra := Node3D.new()
+	barra.position = Vector3(0, altura, 0)
+	raiz.add_child(barra)
+	var fundo := MeshInstance3D.new()
+	var quad_fundo := QuadMesh.new()
+	quad_fundo.size = Vector2(1.7, 0.2)
+	var mat_fundo := StandardMaterial3D.new()
+	mat_fundo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat_fundo.albedo_color = Color(0.08, 0.05, 0.08, 0.85)
+	mat_fundo.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	quad_fundo.material = mat_fundo
+	fundo.mesh = quad_fundo
+	barra.add_child(fundo)
+	var frente := MeshInstance3D.new()
+	var quad_frente := QuadMesh.new()
+	quad_frente.size = Vector2(1.62, 0.13)
+	var mat_frente := StandardMaterial3D.new()
+	mat_frente.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat_frente.albedo_color = Color(0.9, 0.28, 0.3)
+	quad_frente.material = mat_frente
+	frente.mesh = quad_frente
+	frente.position = Vector3(0, 0, 0.02)
+	barra.add_child(frente)
+	inimigos.append({
+		"tipo": tipo, "node": raiz, "partes": partes, "stats": stats,
+		"vida": float(stats["vida"]) * escala_vida, "vida_max": float(stats["vida"]) * escala_vida,
+		"spawn": pos, "destino_patrulha": pos, "timer_patrulha": randf() * 3.0,
+		"recarga_ataque": 0.0, "distraido_ate": 0.0, "respawn_em": 0.0,
+		"barra": barra, "barra_frente": frente, "fase": randf() * TAU,
+	})
+
+func _atualizar_barra_inimigo(e: Dictionary) -> void:
+	var fracao := clampf(float(e["vida"]) / float(e["vida_max"]), 0.0, 1.0)
+	var frente := e["barra_frente"] as MeshInstance3D
+	frente.scale.x = maxf(fracao, 0.001)
+	frente.position.x = -(1.0 - fracao) * 0.81
+
+func _ferir_inimigo(e: Dictionary, dano: float) -> void:
+	if float(e["vida"]) <= 0.0:
+		return
+	e["vida"] = float(e["vida"]) - dano
+	_atualizar_barra_inimigo(e)
+	var raiz := e["node"] as Node3D
+	_efeito_esfera(raiz.global_position + Vector3(0, 1.8, 0), Color(1, 0.45, 0.35), 0.9)
+	if float(e["vida"]) <= 0.0:
+		var stats: Dictionary = e["stats"]
+		World.particulas(self, raiz.global_position + Vector3(0, 1.8, 0), Color(0.85, 0.5, 1), 46, 1.1, 3.2, 1.1, 0.08, true)
+		raiz.visible = false
+		e["respawn_em"] = tempo + 45.0
+		cristais += int(stats["cristais"])
+		_ganhar_xp(int(stats["xp"]))
+		_anunciar("%s derrotado! +%d XP, +%d cristais." % [stats["nome"], int(stats["xp"]), int(stats["cristais"])])
+		_atualizar_hud()
+
+func _atualizar_inimigos(delta: float) -> void:
+	for e in inimigos:
+		var raiz := e["node"] as Node3D
+		var stats: Dictionary = e["stats"]
+		if float(e["vida"]) <= 0.0:
+			if tempo >= float(e["respawn_em"]):
+				e["vida"] = e["vida_max"]
+				raiz.position = e["spawn"]
+				raiz.visible = true
+				_atualizar_barra_inimigo(e)
+			continue
+		e["fase"] = float(e["fase"]) + delta * 6.0
+		e["recarga_ataque"] = float(e["recarga_ataque"]) - delta
+		var pos_jogador := jogador.global_position
+		var dist_jogador := raiz.global_position.distance_to(pos_jogador)
+		var dist_spawn := raiz.global_position.distance_to(e["spawn"])
+		var distraido := tempo < float(e["distraido_ate"])
+		var perseguindo := dist_jogador < float(stats["aggro"]) and dist_spawn < 48.0 and not distraido
+		var destino: Vector3
+		var velocidade := float(stats["vel"])
+		if perseguindo:
+			destino = pos_jogador
+			if dist_jogador <= float(stats["alcance"]):
+				velocidade = 0.0
+				_atacar_jogador(e)
+		elif dist_spawn > 16.0:
+			destino = e["spawn"]
+			if dist_spawn < 2.0:
+				e["vida"] = minf(float(e["vida_max"]), float(e["vida"]) + delta * 8.0)
+				_atualizar_barra_inimigo(e)
+		else:
+			e["timer_patrulha"] = float(e["timer_patrulha"]) - delta
+			if float(e["timer_patrulha"]) <= 0.0:
+				e["timer_patrulha"] = randf_range(2.5, 5.0)
+				var ang := randf() * TAU
+				e["destino_patrulha"] = (e["spawn"] as Vector3) + Vector3(sin(ang), 0, cos(ang)) * randf_range(3.0, 11.0)
+			destino = e["destino_patrulha"]
+			velocidade *= 0.38
+		var direcao := destino - raiz.global_position
+		direcao.y = 0
+		if direcao.length() > 0.6 and velocidade > 0.0:
+			raiz.position += direcao.normalized() * velocidade * delta
+			raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(direcao.x, direcao.z), minf(1.0, delta * 7.0))
+		elif perseguindo:
+			var olhar := pos_jogador - raiz.global_position
+			raiz.rotation.y = lerp_angle(raiz.rotation.y, atan2(olhar.x, olhar.z), minf(1.0, delta * 9.0))
+		# Animação por tipo
+		var fase := float(e["fase"])
+		match String(e["tipo"]):
+			"espectro":
+				raiz.position.y = 0.55 + sin(fase * 0.9) * 0.28
+				raiz.rotation.z = sin(fase * 0.7) * 0.08
+			"golem":
+				var partes: Dictionary = e["partes"]
+				var balanco := sin(fase * 0.75) * (0.5 if velocidade > 0.0 else 0.08)
+				(partes["braco_dir"] as Node3D).rotation.x = balanco
+				(partes["braco_esq"] as Node3D).rotation.x = -balanco
+				raiz.position.y = absf(sin(fase * 0.75)) * 0.08 * (1.0 if velocidade > 0.0 else 0.0)
+			"mago":
+				raiz.position.y = 0.12 + sin(fase * 0.8) * 0.1
+				var braco := (e["partes"] as Dictionary)["braco"] as Node3D
+				braco.rotation.x = -0.7 if perseguindo and dist_jogador <= float(stats["alcance"]) + 4.0 else sin(fase * 0.8) * 0.12
+		# Barra de vida sempre virada para a câmera
+		var barra := e["barra"] as Node3D
+		var para_camera := camera.global_position - raiz.global_position
+		barra.rotation.y = atan2(para_camera.x, para_camera.z) - raiz.rotation.y
+
+func _atacar_jogador(e: Dictionary) -> void:
+	if float(e["recarga_ataque"]) > 0.0:
+		return
+	var stats: Dictionary = e["stats"]
+	e["recarga_ataque"] = float(stats["recarga"])
+	var raiz := e["node"] as Node3D
+	if String(e["tipo"]) == "mago":
+		var no := Node3D.new()
+		no.position = raiz.global_position + Vector3(0, 2.9, 0)
+		add_child(no)
+		World.esfera(no, Vector3.ZERO, 0.34, Color(0.72, 0.35, 1), 3.0)
+		World.luz(no, Vector3.ZERO, Color(0.7, 0.35, 1), 1.5, 8.0)
+		World.particulas(no, Vector3.ZERO, Color(0.72, 0.4, 1), 14, 0.25, 0.7, 0.8, 0.05)
+		var alvo := jogador.global_position + Vector3(0, 1.7, 0)
+		projeteis.append({"node": no, "vel": (alvo - no.position).normalized() * 26.0, "dano": float(stats["dano"]) + float(nivel) * 0.6, "vida": 2.6, "cor": Color(0.72, 0.35, 1), "do_inimigo": true})
+	else:
+		_receber_dano(float(stats["dano"]) + float(nivel) * 0.7)
+		_efeito_esfera(jogador.global_position + Vector3(0, 1.7, 0), Color(1, 0.4, 0.3), 1.3)
+		_anunciar("%s acertou você!" % stats["nome"])
+
 # ============================================================ JOGADOR
 func _montar_jogador() -> void:
 	jogador = CharacterBody3D.new()
@@ -286,23 +616,51 @@ func _montar_jogador() -> void:
 	var forma := CollisionShape3D.new()
 	var capsula := CapsuleShape3D.new()
 	capsula.radius = 0.55
-	capsula.height = 1.9
+	capsula.height = 2.5
 	forma.shape = capsula
-	forma.position = Vector3(0, 0.95, 0)
+	forma.position = Vector3(0, 1.25, 0)
 	jogador.add_child(forma)
 	visual_jogador = Node3D.new()
 	jogador.add_child(visual_jogador)
-	manto_mesh = World.cone(visual_jogador, Vector3(0, 1.05, 0), 0.85, 2.1, cor_manto)
-	World.esfera(visual_jogador, Vector3(0, 2.35, 0), 0.42, Color(0.92, 0.76, 0.62))
-	World.cone(visual_jogador, Vector3(0, 3.05, 0), 0.62, 1.1, Color(0.18, 0.16, 0.4)) # chapéu
-	World.cilindro(visual_jogador, Vector3(0, 2.62, 0), 0.85, 0.1, Color(0.18, 0.16, 0.4))
-	var varinha := World.cilindro(visual_jogador, Vector3(0.75, 1.75, 0.35), 0.045, 1.05, Color(0.4, 0.27, 0.15))
-	varinha.rotation_degrees = Vector3(55, 0, -25)
-	World.esfera(visual_jogador, Vector3(0.95, 2.1, 0.75), 0.14, Color(1, 0.9, 0.55), 2.6)
-	aura = World.luz(visual_jogador, Vector3(0, 1.6, 0), Color(1, 0.85, 0.5), 1.1, 9.0)
+	# Personagem humano articulado (rosto, cabelo, túnica, capa, varinha na mão)
+	partes_jogador = World.humano(visual_jogador, cor_manto, Color(0.16, 0.13, 0.42))
+	(partes_jogador["raiz"] as Node3D).scale = Vector3.ONE * 1.32
+	manto_mesh = partes_jogador["peito"]
+	aura = World.luz(visual_jogador, Vector3(0, 1.9, 0), Color(1, 0.85, 0.5), 1.05, 9.0)
 	camera = Camera3D.new()
 	camera.fov = 68.0
 	add_child(camera)
+
+func _animar_humano(partes: Dictionary, fase: float, intensidade: float, conjurando: bool, delta: float) -> void:
+	# Animação procedural: marcha, respiração, capa e gesto de conjuração.
+	var balanco := sin(fase) * 0.75 * intensidade
+	var ombro_dir := partes["ombro_dir"] as Node3D
+	var ombro_esq := partes["ombro_esq"] as Node3D
+	var cotovelo_dir := partes["cotovelo_dir"] as Node3D
+	var cotovelo_esq := partes["cotovelo_esq"] as Node3D
+	var perna_dir := partes["perna_dir"] as Node3D
+	var perna_esq := partes["perna_esq"] as Node3D
+	var joelho_dir := partes["joelho_dir"] as Node3D
+	var joelho_esq := partes["joelho_esq"] as Node3D
+	var cabeca := partes["cabeca"] as Node3D
+	var tronco := partes["tronco"] as Node3D
+	var capa := partes["capa"] as Node3D
+	var alvo_ombro_dir := balanco
+	if conjurando:
+		alvo_ombro_dir = -2.45 + sin(tempo * 22.0) * 0.14
+	ombro_dir.rotation.x = lerpf(ombro_dir.rotation.x, alvo_ombro_dir, minf(1.0, delta * 14.0))
+	ombro_esq.rotation.x = lerpf(ombro_esq.rotation.x, -balanco - 0.12 * intensidade, minf(1.0, delta * 12.0))
+	cotovelo_dir.rotation.x = lerpf(cotovelo_dir.rotation.x, -0.35 - 0.3 * intensidade if not conjurando else -0.25, minf(1.0, delta * 12.0))
+	cotovelo_esq.rotation.x = lerpf(cotovelo_esq.rotation.x, -0.3 - 0.45 * maxf(0.0, sin(fase)), minf(1.0, delta * 12.0))
+	perna_dir.rotation.x = -balanco
+	perna_esq.rotation.x = balanco
+	joelho_dir.rotation.x = maxf(0.0, -sin(fase)) * 0.9 * intensidade
+	joelho_esq.rotation.x = maxf(0.0, sin(fase)) * 0.9 * intensidade
+	var respiracao := sin(tempo * 1.9) * 0.018 * (1.0 - intensidade)
+	tronco.scale = Vector3(1.0 + respiracao, 1.0, 1.0 + respiracao)
+	cabeca.rotation.x = sin(fase * 2.0) * 0.045 * intensidade + respiracao * 1.6
+	cabeca.rotation.y = sin(tempo * 0.7) * 0.1 * (1.0 - intensidade)
+	capa.rotation.x = 0.12 + intensidade * 0.5 + sin(fase * 2.0) * 0.07 * intensidade + sin(tempo * 2.3) * 0.03
 
 func _cor_aura() -> Color:
 	if honra >= 75:
@@ -316,6 +674,27 @@ func _physics_process(delta: float) -> void:
 	_mover_jogador(delta)
 	_atualizar_camera(delta)
 	_atualizar_guardioes(delta)
+	_atualizar_inimigos(delta)
+	for nuvem_no in nuvens:
+		var n := nuvem_no as Node3D
+		n.position.x += delta * 1.15
+		if n.position.x > 240.0:
+			n.position.x = -240.0
+	if agua_material:
+		agua_material.uv1_offset.x += delta * 0.018
+		agua_material.uv1_offset.y += delta * 0.011
+	timer_minimapa += delta
+	if minimapa and timer_minimapa > 0.22:
+		timer_minimapa = 0.0
+		minimapa.jogador_pos = Vector2(jogador.global_position.x, jogador.global_position.z)
+		minimapa.zonas_pos = zonas.map(func(z: Dictionary) -> Dictionary: return {"pos": Vector2((z["centro"] as Vector3).x, (z["centro"] as Vector3).z), "cor": z["cor"]})
+		var pontos: Array = []
+		for e in inimigos:
+			if float(e["vida"]) > 0.0:
+				var ep: Vector3 = (e["node"] as Node3D).global_position
+				pontos.append(Vector2(ep.x, ep.z))
+		minimapa.inimigos_pos = pontos
+		minimapa.queue_redraw()
 	_atualizar_projeteis(delta)
 	_atualizar_zonas(delta)
 	_regenerar(delta)
@@ -369,6 +748,12 @@ func _mover_jogador(delta: float) -> void:
 		jogador.global_position.y = 0.4
 	if direcao.length() > 0.1:
 		visual_jogador.rotation.y = lerp_angle(visual_jogador.rotation.y, atan2(direcao.x, direcao.z), 0.18)
+	var velocidade_horizontal := Vector2(jogador.velocity.x, jogador.velocity.z).length()
+	var intensidade := clampf(velocidade_horizontal / 13.0, 0.0, 1.0)
+	fase_anim += delta * (2.2 + velocidade_horizontal * 0.95)
+	visual_jogador.position.y = absf(sin(fase_anim)) * 0.13 * intensidade
+	visual_jogador.rotation.x = intensidade * 0.13
+	_animar_humano(partes_jogador, fase_anim, intensidade, tempo < conjurando_ate, delta)
 	aura.light_color = _cor_aura()
 
 func _atualizar_camera(_delta: float) -> void:
@@ -428,6 +813,10 @@ func _conjurar() -> void:
 		return
 	mana -= float(magia["custo_mana"])
 	cooldowns[magia["id"]] = agora + float(magia["cooldown"])
+	conjurando_ate = tempo + 0.55
+	var ponta := partes_jogador.get("ponta_varinha") as Node3D
+	if ponta:
+		World.particulas(self, ponta.global_position, magia["cor"], 26, 0.22, 2.1, 0.75, 0.055, true)
 	var categoria := String(magia["categoria"])
 	var cor: Color = magia["cor"]
 	var dano := float(magia["dano"]) * Spells.multiplicador_honra(honra) * float(Spells.varinhas()[varinha_atual]["bonus_dano"])
@@ -448,7 +837,9 @@ func _conjurar() -> void:
 			_efeito_esfera(jogador.global_position + Vector3(2.5, 1.4, 0), cor, 2.4)
 			for g in guardioes:
 				g["recarga_ataque"] = maxf(float(g["recarga_ataque"]), 2.5)
-			_anunciar(magia["nome"] + " distraiu os guardiões!")
+			for e in inimigos:
+				e["distraido_ate"] = tempo + 3.5
+			_anunciar(magia["nome"] + " distraiu guardiões e inimigos!")
 		"Invocação":
 			_invocar(cor, dano)
 		"Controle de Área", "Supremo":
@@ -463,6 +854,7 @@ func _disparar_projetil(magia: Dictionary, dano: float, cor: Color) -> void:
 	add_child(no)
 	World.esfera(no, Vector3.ZERO, 0.34, cor, 3.0)
 	World.luz(no, Vector3.ZERO, cor, 1.6, 8.0)
+	World.particulas(no, Vector3.ZERO, cor, 20, 0.2, 0.8, 0.7, 0.055)
 	var frente := -Vector3(sin(yaw), 0, cos(yaw))
 	# Mira assistida: aponta para o guardião/alvo mais próximo à frente.
 	var melhor: Vector3 = Vector3.ZERO
@@ -479,10 +871,18 @@ func _disparar_projetil(magia: Dictionary, dano: float, cor: Color) -> void:
 		if d < melhor_dist and frente.dot((p - jogador.global_position).normalized()) > 0.55:
 			melhor_dist = d
 			melhor = p
+	for e in inimigos:
+		if float(e["vida"]) <= 0.0:
+			continue
+		var p: Vector3 = (e["node"] as Node3D).global_position + Vector3(0, 1.9, 0)
+		var d := jogador.global_position.distance_to(p)
+		if d < melhor_dist and frente.dot((p - jogador.global_position).normalized()) > 0.5:
+			melhor_dist = d
+			melhor = p
 	var direcao := frente
 	if melhor != Vector3.ZERO:
 		direcao = (melhor - no.position).normalized()
-	projeteis.append({"node": no, "vel": direcao * 42.0, "dano": dano, "vida": 2.2, "cor": cor})
+	projeteis.append({"node": no, "vel": direcao * 42.0, "dano": dano, "vida": 2.2, "cor": cor, "do_inimigo": false})
 
 func _atualizar_projeteis(delta: float) -> void:
 	for i in range(projeteis.size() - 1, -1, -1):
@@ -491,21 +891,36 @@ func _atualizar_projeteis(delta: float) -> void:
 		no.position += (p["vel"] as Vector3) * delta
 		p["vida"] = float(p["vida"]) - delta
 		var atingiu := false
-		for g in guardioes:
-			var gp: Vector3 = (g["node"] as Node3D).global_position + Vector3(0, 2, 0)
-			if no.position.distance_to(gp) < 1.7:
-				_ferir_guardiao(g, float(p["dano"]))
+		if bool(p.get("do_inimigo", false)):
+			if no.position.distance_to(jogador.global_position + Vector3(0, 1.6, 0)) < 1.45:
+				_receber_dano(float(p["dano"]))
+				_anunciar("Um projétil sombrio acertou você!")
 				atingiu = true
-				break
-		if not atingiu:
-			for a in alvos:
-				if float(a["recarga"]) <= 0.0 and no.position.distance_to(a["pos"]) < 1.6:
-					a["recarga"] = 1.2
-					treino += 1
-					_ganhar_xp(14)
-					_anunciar("Alvo de treino atingido! Treino: %d" % treino)
+		else:
+			for g in guardioes:
+				var gp: Vector3 = (g["node"] as Node3D).global_position + Vector3(0, 2, 0)
+				if no.position.distance_to(gp) < 1.7:
+					_ferir_guardiao(g, float(p["dano"]))
 					atingiu = true
 					break
+			if not atingiu:
+				for e in inimigos:
+					if float(e["vida"]) <= 0.0:
+						continue
+					var ep: Vector3 = (e["node"] as Node3D).global_position + Vector3(0, 1.9, 0)
+					if no.position.distance_to(ep) < float((e["stats"] as Dictionary)["raio_acerto"]):
+						_ferir_inimigo(e, float(p["dano"]))
+						atingiu = true
+						break
+			if not atingiu:
+				for a in alvos:
+					if float(a["recarga"]) <= 0.0 and no.position.distance_to(a["pos"]) < 1.6:
+						a["recarga"] = 1.2
+						treino += 1
+						_ganhar_xp(14)
+						_anunciar("Alvo de treino atingido! Treino: %d" % treino)
+						atingiu = true
+						break
 		if atingiu or float(p["vida"]) <= 0.0 or no.position.y < 0.1:
 			_efeito_esfera(no.position, p["cor"], 1.4)
 			no.queue_free()
@@ -519,6 +934,9 @@ func _dano_em_area(centro: Vector3, raio: float, dano: float, cor: Color) -> voi
 		var gp: Vector3 = (g["node"] as Node3D).global_position
 		if centro.distance_to(gp) <= raio:
 			_ferir_guardiao(g, dano)
+	for e in inimigos.duplicate():
+		if float(e["vida"]) > 0.0 and centro.distance_to((e["node"] as Node3D).global_position) <= raio:
+			_ferir_inimigo(e, dano)
 
 func _invocar(cor: Color, dano: float) -> void:
 	if not invocacao.is_empty() and is_instance_valid(invocacao.get("node")):
@@ -542,6 +960,7 @@ func _efeito_esfera(pos: Vector3, cor: Color, raio: float) -> void:
 		mat = World.material(Color(cor, 0.4), 1.6)
 		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		mi.material_override = mat
+	World.particulas(self, pos, cor, 22, raio * 0.45, 2.4, 0.8, 0.06, true)
 	var tween := create_tween()
 	tween.tween_property(no, "scale", Vector3.ONE * 1.8, 0.35)
 	tween.tween_callback(no.queue_free)
@@ -572,15 +991,28 @@ func _atualizar_guardioes(delta: float) -> void:
 			invocacao = {}
 		elif float(invocacao["recarga"]) <= 0.0:
 			var alvo_g: Dictionary = {}
+			var alvo_e: Dictionary = {}
 			var melhor := 26.0
 			for g in guardioes:
 				var d := jogador.global_position.distance_to((g["node"] as Node3D).global_position)
 				if d < melhor:
 					melhor = d
 					alvo_g = g
+					alvo_e = {}
+			for e in inimigos:
+				if float(e["vida"]) <= 0.0:
+					continue
+				var d := jogador.global_position.distance_to((e["node"] as Node3D).global_position)
+				if d < melhor:
+					melhor = d
+					alvo_e = e
+					alvo_g = {}
 			if not alvo_g.is_empty():
 				invocacao["recarga"] = 1.1
 				_ferir_guardiao(alvo_g, float(invocacao["dano"]) * 0.6)
+			elif not alvo_e.is_empty():
+				invocacao["recarga"] = 1.1
+				_ferir_inimigo(alvo_e, float(invocacao["dano"]) * 0.6)
 	for g in guardioes.duplicate():
 		var no := g["node"] as Node3D
 		var zona: Dictionary = g["zona"]
@@ -690,119 +1122,206 @@ func _rotulo(texto: String, tamanho: int = 18) -> Label:
 	var l := Label.new()
 	l.text = texto
 	l.add_theme_font_size_override("font_size", tamanho)
-	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	l.add_theme_color_override("font_color", Color(0.97, 0.94, 0.88))
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	l.add_theme_constant_override("shadow_offset_x", 2)
 	l.add_theme_constant_override("shadow_offset_y", 2)
 	return l
 
+func _estilo(cor_fundo: Color, cor_borda: Color, raio: int, largura_borda: int = 2) -> StyleBoxFlat:
+	var estilo := StyleBoxFlat.new()
+	estilo.bg_color = cor_fundo
+	estilo.border_color = cor_borda
+	estilo.set_border_width_all(largura_borda)
+	estilo.set_corner_radius_all(raio)
+	estilo.shadow_color = Color(0, 0, 0, 0.45)
+	estilo.shadow_size = 6
+	estilo.shadow_offset = Vector2(0, 3)
+	estilo.content_margin_left = 14
+	estilo.content_margin_right = 14
+	estilo.content_margin_top = 9
+	estilo.content_margin_bottom = 9
+	return estilo
+
 func _botao(texto: String, acao: Callable) -> Button:
 	var b := Button.new()
 	b.text = texto
-	b.custom_minimum_size = Vector2(0, 46)
+	b.custom_minimum_size = Vector2(0, 48)
 	b.add_theme_font_size_override("font_size", 17)
+	b.add_theme_color_override("font_color", Color(0.98, 0.94, 0.85))
+	b.add_theme_color_override("font_hover_color", Color(1, 0.92, 0.65))
+	b.add_theme_color_override("font_pressed_color", Color(0.2, 0.14, 0.05))
+	b.add_theme_stylebox_override("normal", _estilo(Color(0.13, 0.11, 0.28, 0.88), Color(0.85, 0.68, 0.32, 0.9), 14))
+	b.add_theme_stylebox_override("hover", _estilo(Color(0.24, 0.18, 0.48, 0.94), Color(1, 0.84, 0.42), 14))
+	b.add_theme_stylebox_override("pressed", _estilo(Color(0.92, 0.72, 0.3, 0.98), Color(1, 0.9, 0.55), 14))
+	b.add_theme_stylebox_override("focus", _estilo(Color(0, 0, 0, 0), Color(1, 0.88, 0.5, 0.8), 14, 2))
 	b.pressed.connect(acao)
 	return b
 
-func _barra(cor: Color, minimo: float, maximo: float) -> ProgressBar:
+func _botao_circular(texto: String, acao: Callable, diametro: float, cor: Color, tamanho_fonte: int = 15) -> Button:
+	var b := _botao(texto, acao)
+	b.custom_minimum_size = Vector2(diametro, diametro)
+	b.size = Vector2(diametro, diametro)
+	b.add_theme_font_size_override("font_size", tamanho_fonte)
+	var raio := int(diametro * 0.5)
+	b.add_theme_stylebox_override("normal", _estilo(Color(cor, 0.88), Color(1, 0.85, 0.45, 0.95), raio, 3))
+	b.add_theme_stylebox_override("hover", _estilo(Color(cor.lightened(0.22), 0.95), Color(1, 0.9, 0.55), raio, 3))
+	b.add_theme_stylebox_override("pressed", _estilo(Color(0.95, 0.75, 0.32, 0.98), Color(1, 0.92, 0.6), raio, 3))
+	b.add_theme_stylebox_override("focus", _estilo(Color(0, 0, 0, 0), Color(1, 0.88, 0.5, 0.8), raio, 2))
+	return b
+
+func _barra(cor_inicio: Color, cor_fim: Color, minimo: float, maximo: float, largura: float = 238.0, altura: float = 19.0) -> ProgressBar:
 	var b := ProgressBar.new()
 	b.min_value = minimo
 	b.max_value = maximo
 	b.value = maximo
-	b.custom_minimum_size = Vector2(240, 20)
+	b.custom_minimum_size = Vector2(largura, altura)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.show_percentage = false
-	var fundo := StyleBoxFlat.new()
-	fundo.bg_color = Color(0, 0, 0, 0.55)
-	fundo.corner_radius_top_left = 6
-	fundo.corner_radius_top_right = 6
-	fundo.corner_radius_bottom_left = 6
-	fundo.corner_radius_bottom_right = 6
-	var frente := StyleBoxFlat.new()
-	frente.bg_color = cor
-	frente.corner_radius_top_left = 6
-	frente.corner_radius_top_right = 6
-	frente.corner_radius_bottom_left = 6
-	frente.corner_radius_bottom_right = 6
+	var fundo := _estilo(Color(0.04, 0.04, 0.1, 0.78), Color(0.85, 0.7, 0.38, 0.65), int(altura * 0.5), 1)
+	fundo.content_margin_left = 0
+	fundo.content_margin_right = 0
+	fundo.content_margin_top = 0
+	fundo.content_margin_bottom = 0
+	fundo.shadow_size = 0
 	b.add_theme_stylebox_override("background", fundo)
+	var gradiente := Gradient.new()
+	gradiente.offsets = PackedFloat32Array([0.0, 1.0])
+	gradiente.colors = PackedColorArray([cor_inicio, cor_fim])
+	var textura := GradientTexture2D.new()
+	textura.gradient = gradiente
+	textura.width = 256
+	textura.height = 32
+	textura.fill_from = Vector2(0, 0.5)
+	textura.fill_to = Vector2(1, 0.5)
+	var frente := StyleBoxTexture.new()
+	frente.texture = textura
 	b.add_theme_stylebox_override("fill", frente)
 	return b
+
+func _linha_barra(icone: String, barra: ProgressBar) -> HBoxContainer:
+	var linha := HBoxContainer.new()
+	linha.add_theme_constant_override("separation", 7)
+	var rotulo_icone := _rotulo(icone, 17)
+	rotulo_icone.custom_minimum_size = Vector2(28, 0)
+	linha.add_child(rotulo_icone)
+	linha.add_child(barra)
+	return linha
 
 func _montar_hud() -> void:
 	hud = CanvasLayer.new()
 	add_child(hud)
-	# Barras (canto superior esquerdo)
+	# Cartão do jogador (canto superior esquerdo)
+	var cartao := PanelContainer.new()
+	cartao.position = Vector2(14, 12)
+	cartao.size = Vector2(318, 238)
+	cartao.add_theme_stylebox_override("panel", _estilo(Color(0.07, 0.07, 0.18, 0.78), Color(0.9, 0.72, 0.36, 0.9), 18, 2))
+	hud.add_child(cartao)
 	var caixa_barras := VBoxContainer.new()
-	caixa_barras.position = Vector2(14, 12)
-	caixa_barras.add_theme_constant_override("separation", 4)
-	hud.add_child(caixa_barras)
-	rotulo_status = _rotulo("", 19)
+	caixa_barras.add_theme_constant_override("separation", 5)
+	cartao.add_child(caixa_barras)
+	rotulo_status = _rotulo("", 18)
 	caixa_barras.add_child(rotulo_status)
-	barra_vida = _barra(Color(0.85, 0.25, 0.3), 0, 100)
-	caixa_barras.add_child(barra_vida)
-	barra_mana = _barra(Color(0.3, 0.5, 1), 0, 100)
-	caixa_barras.add_child(barra_mana)
-	barra_xp = _barra(Color(0.95, 0.8, 0.3), 0, 120)
-	caixa_barras.add_child(barra_xp)
-	caixa_barras.add_child(_rotulo("Honra (-100 Sombra · +100 Luz)", 14))
-	barra_honra = _barra(Color(0.8, 0.6, 1), -100, 100)
-	caixa_barras.add_child(barra_honra)
-	caixa_barras.add_child(_rotulo("Domínio da área", 14))
-	barra_dominio = _barra(Color(0.4, 0.95, 0.6), 0, 100)
+	barra_vida = _barra(Color(0.75, 0.12, 0.2), Color(1, 0.45, 0.4), 0, 100)
+	caixa_barras.add_child(_linha_barra("❤️", barra_vida))
+	barra_mana = _barra(Color(0.12, 0.3, 0.9), Color(0.45, 0.75, 1), 0, 100)
+	caixa_barras.add_child(_linha_barra("🔮", barra_mana))
+	barra_xp = _barra(Color(0.85, 0.6, 0.1), Color(1, 0.9, 0.45), 0, 120)
+	caixa_barras.add_child(_linha_barra("⭐", barra_xp))
+	caixa_barras.add_child(_rotulo("⚖ Honra  ·  Sombra ◀ ▶ Luz", 13))
+	barra_honra = _barra(Color(0.5, 0.22, 0.95), Color(1, 0.88, 0.42), -100, 100, 238, 15)
+	caixa_barras.add_child(_linha_barra("✦", barra_honra))
+	caixa_barras.add_child(_rotulo("🏰 Domínio da área", 13))
+	barra_dominio = _barra(Color(0.12, 0.65, 0.32), Color(0.55, 1, 0.68), 0, 100, 238, 15)
 	barra_dominio.value = 0
-	caixa_barras.add_child(barra_dominio)
-	# Missão e anúncio
-	rotulo_missao = _rotulo("Missão: domine as 5 áreas. Treine e use os altares na Escola de Magia.", 17)
-	rotulo_missao.position = Vector2(14, 248)
-	hud.add_child(rotulo_missao)
-	rotulo_anuncio = _rotulo("", 20)
-	rotulo_anuncio.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	rotulo_anuncio.position = Vector2(-320, 16)
-	rotulo_anuncio.size = Vector2(640, 34)
+	caixa_barras.add_child(_linha_barra("⚑", barra_dominio))
+	# Anúncio central em faixa dourada
+	var faixa := PanelContainer.new()
+	faixa.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	faixa.position = Vector2(-350, 12)
+	faixa.size = Vector2(700, 46)
+	faixa.add_theme_stylebox_override("panel", _estilo(Color(0.1, 0.08, 0.24, 0.72), Color(0.95, 0.78, 0.4, 0.85), 23, 2))
+	hud.add_child(faixa)
+	rotulo_anuncio = _rotulo("", 19)
 	rotulo_anuncio.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hud.add_child(rotulo_anuncio)
-	# Mira central
-	var mira := _rotulo("+", 30)
+	rotulo_anuncio.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	faixa.add_child(rotulo_anuncio)
+	# Missão atual (parte inferior central)
+	var painel_missao := PanelContainer.new()
+	painel_missao.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	painel_missao.position = Vector2(-320, -58)
+	painel_missao.size = Vector2(640, 44)
+	painel_missao.add_theme_stylebox_override("panel", _estilo(Color(0.07, 0.07, 0.18, 0.68), Color(0.85, 0.7, 0.38, 0.7), 16, 1))
+	hud.add_child(painel_missao)
+	rotulo_missao = _rotulo("Missão: domine as 5 áreas e derrote os monstros pelo caminho.", 16)
+	rotulo_missao.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	rotulo_missao.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	rotulo_missao.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	painel_missao.add_child(rotulo_missao)
+	# Mira elegante
+	var mira := MiraVisual.new()
 	mira.set_anchors_preset(Control.PRESET_CENTER)
-	mira.position = Vector2(-10, -22)
+	mira.position = Vector2(-28, -28)
+	mira.size = Vector2(56, 56)
+	mira.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(mira)
-	# Botões superiores
+	# Botões superiores + minimapa
 	var topo := HBoxContainer.new()
 	topo.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	topo.position = Vector2(-470, 12)
+	topo.position = Vector2(-478, 12)
 	topo.add_theme_constant_override("separation", 8)
 	hud.add_child(topo)
-	topo.add_child(_botao("Grimório", func() -> void: _alternar_painel(painel_grimorio)))
-	topo.add_child(_botao("Menu", func() -> void: _alternar_painel(painel_menu)))
-	topo.add_child(_botao("Admin", func() -> void: _alternar_painel(painel_admin)))
-	# Joystick virtual (canto inferior esquerdo)
+	topo.add_child(_botao("📖 Grimório", func() -> void: _alternar_painel(painel_grimorio)))
+	topo.add_child(_botao("☰ Menu", func() -> void: _alternar_painel(painel_menu)))
+	topo.add_child(_botao("🛠 Admin", func() -> void: _alternar_painel(painel_admin)))
+	minimapa = Minimapa.new()
+	minimapa.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	minimapa.position = Vector2(-178, 72)
+	minimapa.size = Vector2(164, 164)
+	minimapa.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.add_child(minimapa)
+	# Joystick virtual desenhado (canto inferior esquerdo)
 	joystick_base = Control.new()
-	joystick_base.custom_minimum_size = Vector2(170, 170)
+	joystick_base.custom_minimum_size = Vector2(176, 176)
+	joystick_base.size = Vector2(176, 176)
 	joystick_base.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	joystick_base.position = Vector2(24, -196)
+	joystick_base.position = Vector2(22, -198)
 	joystick_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(joystick_base)
-	var desenho := _rotulo("◯\njoystick", 20)
-	desenho.position = Vector2(48, 58)
-	joystick_base.add_child(desenho)
-	# Botões de ação (canto inferior direito)
-	var acoes := VBoxContainer.new()
-	acoes.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	acoes.position = Vector2(-216, -300)
-	acoes.add_theme_constant_override("separation", 8)
-	hud.add_child(acoes)
-	rotulo_magia = _rotulo("", 16)
-	acoes.add_child(rotulo_magia)
-	var btn_conjurar := _botao("✦ CONJURAR", _conjurar)
-	btn_conjurar.custom_minimum_size = Vector2(200, 72)
-	acoes.add_child(btn_conjurar)
-	var linha := HBoxContainer.new()
-	linha.add_theme_constant_override("separation", 8)
-	acoes.add_child(linha)
-	linha.add_child(_botao("Pular", func() -> void:
+	joystick_visual = JoystickVisual.new()
+	joystick_visual.size = Vector2(176, 176)
+	joystick_visual.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	joystick_base.add_child(joystick_visual)
+	# Magia equipada + botões de ação circulares (canto inferior direito)
+	rotulo_magia = _rotulo("", 17)
+	rotulo_magia.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	rotulo_magia.position = Vector2(-330, -306)
+	rotulo_magia.size = Vector2(306, 30)
+	rotulo_magia.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	hud.add_child(rotulo_magia)
+	var btn_conjurar := _botao_circular("✦
+CONJURAR", _conjurar, 124.0, Color(0.42, 0.2, 0.72), 17)
+	btn_conjurar.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	btn_conjurar.position = Vector2(-152, -152)
+	hud.add_child(btn_conjurar)
+	var btn_pular := _botao_circular("⬆
+Pular", func() -> void:
 		if jogador.is_on_floor() or voando:
 			jogador.velocity.y = 8.5
-	))
-	linha.add_child(_botao("Interagir", _interagir))
-	linha.add_child(_botao("Trocar magia", _trocar_magia))
+	, 82.0, Color(0.14, 0.38, 0.55), 14)
+	btn_pular.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	btn_pular.position = Vector2(-262, -112)
+	hud.add_child(btn_pular)
+	var btn_interagir := _botao_circular("✋
+Usar", _interagir, 82.0, Color(0.16, 0.45, 0.3), 14)
+	btn_interagir.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	btn_interagir.position = Vector2(-176, -262)
+	hud.add_child(btn_interagir)
+	var btn_trocar := _botao_circular("🔄
+Magia", _trocar_magia, 82.0, Color(0.55, 0.34, 0.12), 14)
+	btn_trocar.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	btn_trocar.position = Vector2(-276, -222)
+	hud.add_child(btn_trocar)
 	_montar_painel_menu()
 	_montar_painel_grimorio()
 	_montar_painel_admin()
@@ -827,9 +1346,10 @@ func _alternar_painel(painel: PanelContainer) -> void:
 func _painel_base(titulo: String) -> Array:
 	var painel := PanelContainer.new()
 	painel.set_anchors_preset(Control.PRESET_CENTER)
-	painel.position = Vector2(-300, -300)
-	painel.size = Vector2(600, 600)
+	painel.position = Vector2(-325, -312)
+	painel.size = Vector2(650, 624)
 	painel.visible = false
+	painel.add_theme_stylebox_override("panel", _estilo(Color(0.08, 0.07, 0.2, 0.94), Color(0.92, 0.74, 0.38, 0.95), 20, 2))
 	hud.add_child(painel)
 	var rolagem := ScrollContainer.new()
 	painel.add_child(rolagem)
@@ -837,7 +1357,9 @@ func _painel_base(titulo: String) -> Array:
 	caixa.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	caixa.add_theme_constant_override("separation", 8)
 	rolagem.add_child(caixa)
-	caixa.add_child(_rotulo(titulo, 26))
+	var rotulo_titulo := _rotulo("✦ " + titulo, 27)
+	rotulo_titulo.add_theme_color_override("font_color", Color(1, 0.87, 0.52))
+	caixa.add_child(rotulo_titulo)
 	return [painel, caixa]
 
 func _montar_painel_menu() -> void:
@@ -909,7 +1431,7 @@ func _comprar_cosmetico(cor: Color, preco: int) -> void:
 		return
 	cristais -= preco
 	cor_manto = cor
-	manto_mesh.material_override = World.material(cor)
+	manto_mesh.material_override = World.mat_tecido(cor)
 	_anunciar("Cosmético aplicado!")
 	_atualizar_hud()
 
@@ -1059,6 +1581,10 @@ func _unhandled_input(evento: InputEvent) -> void:
 				toque_olhar_id = -1
 			joystick_ativo = false
 			joystick_vetor = Vector2.ZERO
+			if joystick_visual:
+				joystick_visual.vetor = Vector2.ZERO
+				joystick_visual.ativo = false
+				joystick_visual.queue_redraw()
 	if evento is InputEventScreenDrag:
 		var arrasto := evento as InputEventScreenDrag
 		var tamanho_tela := get_viewport().get_visible_rect().size
@@ -1073,11 +1599,15 @@ func _unhandled_input(evento: InputEvent) -> void:
 		pitch = clampf(pitch + movimento.relative.y * 0.005, -0.9, 0.7)
 
 func _atualizar_joystick(pos_toque: Vector2) -> void:
-	var centro := joystick_base.global_position + Vector2(85, 85)
+	var centro := joystick_base.global_position + Vector2(88, 88)
 	var delta := pos_toque - centro
-	if delta.length() > 70.0:
-		delta = delta.normalized() * 70.0
-	joystick_vetor = Vector2(delta.x / 70.0, delta.y / 70.0)
+	if delta.length() > 72.0:
+		delta = delta.normalized() * 72.0
+	joystick_vetor = Vector2(delta.x / 72.0, delta.y / 72.0)
+	if joystick_visual:
+		joystick_visual.vetor = joystick_vetor
+		joystick_visual.ativo = true
+		joystick_visual.queue_redraw()
 
 # ============================================================ MULTIPLAYER (ENet)
 func _hospedar() -> void:
@@ -1107,6 +1637,7 @@ func _ao_desconectar_par(id: int) -> void:
 	if pares_remotos.has(id):
 		(pares_remotos[id] as Node3D).queue_free()
 		pares_remotos.erase(id)
+		partes_remotos.erase(id)
 	_anunciar("Um bruxo saiu da partida.")
 
 func _criar_avatar_remoto(id: int) -> void:
@@ -1115,11 +1646,12 @@ func _criar_avatar_remoto(id: int) -> void:
 	var avatar := Node3D.new()
 	avatar.position = Vector3(0, 0, 14)
 	add_child(avatar)
-	World.cone(avatar, Vector3(0, 1.05, 0), 0.85, 2.1, Color(0.2, 0.5, 0.35))
-	World.esfera(avatar, Vector3(0, 2.35, 0), 0.42, Color(0.92, 0.76, 0.62))
-	World.cone(avatar, Vector3(0, 3.05, 0), 0.62, 1.1, Color(0.15, 0.3, 0.2))
-	World.rotulo(avatar, Vector3(0, 4.1, 0), "Bruxo", Color.WHITE, 72)
+	var cores := [Color(0.16, 0.45, 0.3), Color(0.55, 0.3, 0.14), Color(0.2, 0.35, 0.62), Color(0.48, 0.2, 0.45)]
+	var partes := World.humano(avatar, cores[absi(id) % cores.size()], Color(0.14, 0.2, 0.18), Color(0.12, 0.09, 0.07))
+	(partes["raiz"] as Node3D).scale = Vector3.ONE * 1.32
+	World.rotulo(avatar, Vector3(0, 3.35, 0), "Bruxo", Color.WHITE, 72)
 	pares_remotos[id] = avatar
+	partes_remotos[id] = {"partes": partes, "fase": 0.0, "ultima_pos": avatar.position}
 
 @rpc("any_peer", "unreliable")
 func _sincronizar(nome_remoto: String, pos: Vector3, yaw_remoto: float, titulo: String) -> void:
@@ -1128,8 +1660,14 @@ func _sincronizar(nome_remoto: String, pos: Vector3, yaw_remoto: float, titulo: 
 		return
 	_criar_avatar_remoto(id)
 	var avatar := pares_remotos[id] as Node3D
+	var dados_remoto: Dictionary = partes_remotos.get(id, {})
+	var distancia := (dados_remoto.get("ultima_pos", pos) as Vector3).distance_to(pos)
 	avatar.global_position = pos
 	avatar.rotation.y = yaw_remoto
+	if not dados_remoto.is_empty():
+		dados_remoto["fase"] = float(dados_remoto["fase"]) + distancia * 1.5
+		dados_remoto["ultima_pos"] = pos
+		_animar_humano(dados_remoto["partes"], float(dados_remoto["fase"]), clampf(distancia * 6.0, 0.0, 1.0), false, 0.12)
 	for filho in avatar.get_children():
 		if filho is Label3D:
 			(filho as Label3D).text = nome_remoto + "\n" + titulo
