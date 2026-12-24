@@ -1,5 +1,7 @@
 extends Node2D
-## Sumarius 2D v3.4 — luta estilo Z Legends com personagens de Harry Potter.
+## Sumarius 2D v3.5 — luta estilo Z Legends com personagens de Harry Potter.
+## v3.5: combate refeito (buffer, cancelamentos, parry, agarrão, teleporte,
+## juggle, colisão de feitiços/duelo de feixes, IA reativa, treino melhor).
 ## v3.4: menus/botões/HUD refinados no estilo arcade da série Z Legends
 ## (placas com degradê e brilho, ícones desenhados, fundo vivo, transições),
 ## gráficos com acabamento mais vibrante; mantém tela cheia, ADMIN visível,
@@ -68,6 +70,13 @@ var hitstop_t := 0.0
 var combo := [0, 0]
 var combo_t := [0.0, 0.0]
 var combo_mostrado := [0, 0]
+var combo_dano := [0.0, 0.0]      # dano acumulado do combo atual de cada lado
+var bonus_combo_moedas := 0        # bônus de ranking de combo (lado do jogador)
+var treino_modo := 0               # 0 parado, 1 defende, 2 ataca
+var cam_zoom := 1.0                # câmera suave que aproxima na ação
+var cam_x := 0.0
+var duelo_feixes := {}             # disputa de ultimates que se encontram
+var anuncio_cd := 0.0
 var botoes := {}
 var botoes_ui := {}
 var cfg_luta := {}
@@ -208,6 +217,30 @@ class Lutador:
 	var poeira_t := 0.0
 	var ai_t := 0.0
 	var ai_acao := "parado"
+	var ai_combo_n := 0
+	var ai_defesa_t := 0.0
+	# v3.5: estado de combate
+	var buf_acao := ""          # input guardado no buffer
+	var buf_t := 0.0
+	var startup_t := 0.0        # golpe saindo (janela de contra-ataque)
+	var pendente := {}          # golpe agendado após o startup
+	var cancel_t := 0.0         # janela p/ cancelar em especial/dash/teleporte
+	var passo_combo := 0        # passo da cadeia de leves (0..4)
+	var janela_combo_t := 0.0
+	var defesa_tempo := 9.0     # há quanto tempo está defendendo (parry = início)
+	var contra_t := 0.0         # janela de contra-ataque após defesa perfeita
+	var agarrar_cd := 0.0
+	var teleporte_cd := 0.0
+	var dash_aereo_usado := false
+	var perseguindo := false
+	var juggle_n := 0
+	var caido_t := 0.0
+	var levantando_t := 0.0
+	var flash_t := 0.0
+	var controle_t := 0.0       # lentidão de feitiços de controle
+	var atordoado_t := 0.0
+	var buff_t := 0.0
+	var buff_dano := 1.0
 	var vivo := true
 	var quicou := 0
 	var entrada_tipo := "aparatar"
@@ -1089,7 +1122,7 @@ func mostrar_selecao() -> void:
 		botao("🎚 Dificuldade: %s ▾" % difs[int(save.dificuldade)], Rect2(600, 620, 320, 82),
 			func() -> void: popup_dificuldade(), Color(0.2, 0.16, 0.44, 0.97), 25)
 	else:
-		rotulo("🎯 O boneco de treino não ataca e regenera vida.", 21, Color.WHITE, Vector2(600, 648))
+		rotulo("🎯 Boneco regenera vida; na pausa ⏸ escolha: parado / defende / ataca.", 20, Color.WHITE, Vector2(560, 648))
 	var lutar := botao("⚔️ LUTAR!", Rect2(938, 620, 320, 82), func() -> void: iniciar_modo(), Color(0.62, 0.15, 0.14, 0.98), 40)
 	var tw := lutar.create_tween().set_loops()
 	tw.tween_property(lutar, "scale", Vector2.ONE * 1.03, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
@@ -1314,8 +1347,8 @@ func mostrar_config() -> void:
 		falar_id("harry", "especial"))
 	estilizar_slider(sv)
 	conteudo_ui.add_child(sv)
-	var ajuda := rotulo("CONTROLES: ◀▶ mover (2 toques = dash) • ⬆ pulo • 👊 ataque (segurar = sopro) • 💥 pesado • Z especial (segurar = rajada, ⬆+Z = especial 2) • Z⚡ ultimate • 🛡 defesa • 🔋 carregar mana", 17, Color(0.9, 0.9, 1), Vector2(386, 492), null, 508)
-	ajuda.size = Vector2(508, 62)
+	var ajuda := rotulo("CONTROLES: ◀▶ mover (2 toques = dash/perseguição) • ⬆ pulo duplo • 👊 combo ×5 (segurar = sopro) • 💥 pesado quebra defesa • 🛡+👊 agarrão • direção+🛡 teleporte • 🛡 no instante certo = defesa perfeita • Z especial (segurar = rajada, ⬆+Z = especial 2) • Z⚡ ultimate • 🔋 carregar mana. Lista completa na pausa ⏸ da luta.", 16, Color(0.9, 0.9, 1), Vector2(386, 488), null, 508)
+	ajuda.size = Vector2(508, 70)
 	botao("⬅ Voltar", Rect2(520, 566, 240, 64), func() -> void: mostrar_menu())
 
 func mostrar_historia() -> void:
@@ -1573,6 +1606,12 @@ func iniciar_luta() -> void:
 	lutadores = [criar_lutador(cfg_luta.time[0], 0, entrada_x(0)), criar_lutador(cfg_luta.inimigos[0], 1, entrada_x(1))]
 	tempo_luta = 99.0
 	combo = [0, 0]
+	combo_t = [0.0, 0.0]
+	combo_dano = [0.0, 0.0]
+	bonus_combo_moedas = 0
+	duelo_feixes = {}
+	cam_zoom = 1.0
+	cam_x = 0.0
 	combo_mostrado = [0, 0]
 	hp_atrasado = [1.0, 1.0]
 	assist_t = [5.0, 7.0]
@@ -1845,9 +1884,9 @@ func criar_hud() -> void:
 		estilo_caixa(Color(0.5, 0.1, 0.16, 0.88), 16, Color(1, 0.65, 0.5, 0.9), 2))
 	hud.combo_fundo1.visible = false
 	raiz_ui.add_child(hud.combo_fundo1)
-	hud.combo0 = rotulo("", 40, Color(1, 0.78, 0.3), Vector2(36, 150), raiz_ui, 300)
+	hud.combo0 = rotulo("", 29, Color(1, 0.78, 0.3), Vector2(36, 150), raiz_ui, 300)
 	hud.combo0.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	hud.combo1 = rotulo("", 40, Color(1, 0.55, 0.45), Vector2(944, 150), raiz_ui, 300)
+	hud.combo1 = rotulo("", 29, Color(1, 0.55, 0.45), Vector2(944, 150), raiz_ui, 300)
 	hud.combo1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	hud.info = rotulo(info_modo(), 16, Color(0.95, 0.95, 1, 0.75), Vector2(490, 52), raiz_ui, 300)
 	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(140, 238), raiz_ui, 1000)
@@ -1923,7 +1962,7 @@ func info_modo() -> String:
 	match cfg_luta.modo:
 		"sobrevivencia": return "♾️ Sobrevivência — vitórias: %d" % int(cfg_luta.vitorias_seq)
 		"torneio": return "🏆 Torneio — luta %d de 4" % (int(cfg_luta.rodada) + 1)
-		"treino": return "🎯 Treino — ⏸ para sair"
+		"treino": return "🎯 Treino — ⏸ comandos e boneco"
 		"historia": return Dados.HISTORIA[int(cfg_luta.capitulo)][0]
 		"torneio_mp": return "🌐 Torneio MP × %s" % String(cfg_luta.get("nome_oponente", "IA"))
 		"mp_net": return "🌐 Torneio MP — duelo online"
@@ -2027,7 +2066,9 @@ func entrada_jogador() -> Dictionary:
 	var pulo: bool = botoes.get("pulo", false) or tecla([KEY_UP, KEY_W, KEY_SPACE])
 	var atq: bool = botoes.get("atq", false) or tecla([KEY_J])
 	var z: bool = botoes.get("esp", false) or tecla([KEY_I, KEY_B])
-	# dash: toque duplo na direção
+	var defesa: bool = botoes.get("defesa", false) or tecla([KEY_S, KEY_SHIFT])
+	var baixo: bool = botoes.get("defesa", false) or tecla([KEY_DOWN, KEY_S])
+	# dash: toque duplo na direção (perseguição se o oponente estiver longe)
 	var dash := tecla([KEY_L, KEY_C])
 	for par in [[esq, -1, "ant_esq"], [dir, 1, "ant_dir"]]:
 		if par[0] and not gesto[par[2]]:
@@ -2036,6 +2077,21 @@ func entrada_jogador() -> Dictionary:
 				dash = true
 			gesto.ultimo_dir[par[1]] = tempo_global
 		gesto[par[2]] = par[0]
+	# gestos novos v3.5: 🛡+👊 = agarrão; direção+🛡 = teleporte (Aparição)
+	var atq_novo: bool = atq and not bool(gesto.get("ant_atq", false))
+	var defesa_nova: bool = defesa and not bool(gesto.get("ant_defesa", false))
+	var agarrar := tecla([KEY_E, KEY_Q]) or (defesa and atq and (atq_novo or defesa_nova))
+	var teleporte := false
+	var teleporte_dir := 0
+	# borda: apertou defesa segurando direção, ou direção segurando defesa
+	var dir_nova: bool = (esq and not bool(gesto.get("ant_esq2", false))) or (dir and not bool(gesto.get("ant_dir2", false)))
+	if defesa and (esq or dir) and (defesa_nova or dir_nova) and not agarrar:
+		teleporte = true
+		teleporte_dir = 1 if dir else -1
+	gesto["ant_atq"] = atq
+	gesto["ant_defesa"] = defesa
+	gesto["ant_esq2"] = esq
+	gesto["ant_dir2"] = dir
 	# sopro: segurar 👊 ou ⬆+👊
 	gesto.atq_t = gesto.atq_t + dt if atq else 0.0
 	var sopro := tecla([KEY_F, KEY_G]) or (pulo and atq)
@@ -2047,18 +2103,32 @@ func entrada_jogador() -> Dictionary:
 	# Z: toque=especial 1, ⬆+Z=especial 2, segurar=rajada
 	gesto.z_t = gesto.z_t + dt if z else 0.0
 	return {
-		"esq": esq, "dir": dir, "pulo": pulo,
-		"atq": atq and not sopro,
+		"esq": esq, "dir": dir, "pulo": pulo, "baixo": baixo,
+		"atq": atq and not sopro and not agarrar,
 		"pesado": botoes.get("pesado", false) or tecla([KEY_K, KEY_X]),
 		"dash": dash, "sopro": sopro,
+		"agarrar": agarrar, "teleporte": teleporte, "teleporte_dir": teleporte_dir,
 		"rajada": (z and gesto.z_t > 0.38) or tecla([KEY_R, KEY_H]),
 		"carregar": botoes.get("carregar", false) or tecla([KEY_U, KEY_V]),
 		"esp1": z and not pulo and gesto.z_t <= 0.38,
 		"esp2": (z and pulo) or tecla([KEY_O, KEY_N]),
 		"ult": botoes.get("ult", false) or tecla([KEY_P, KEY_M]),
-		"defesa": botoes.get("defesa", false) or tecla([KEY_S, KEY_DOWN, KEY_SHIFT]),
+		"defesa": defesa,
 		"tag": tecla([KEY_T, KEY_TAB]),
 	}
+
+const COMANDOS_TEXTO := """👊 ATAQUE ×5 = cadeia de combo (5º lança)
+💥 PESADO = quebra defesa e lança
+👊 no ar = ataque aéreo • caído + 👊 = levanta atacando
+🛡+👊 = AGARRÃO (ignora defesa)
+Direção+🛡 = TELEPORTE (12 de mana)
+🛡 no instante do golpe = DEFESA PERFEITA + contra
+2 toques na direção = DASH (invencível) / perseguição
+Segurar 👊 = SOPRO • Z = especial 1 • ⬆+Z = especial 2
+Segurar Z = RAJADA • Z⚡ = ULTIMATE (dá p/ esquivar!)
+🔋 = carregar mana rápido (vulnerável!)
+Combo conectado cancela em Z / dash / teleporte.
+Feitiços opostos se anulam; ult × ult = duelo de feixes!"""
 
 func alternar_pausa() -> void:
 	if tela != "luta" or estado_luta in ["vs", "fim"]:
@@ -2071,22 +2141,36 @@ func alternar_pausa() -> void:
 	pausa_camada = Control.new()
 	pausa_camada.set_anchors_preset(Control.PRESET_FULL_RECT)
 	conteudo_ui.add_child(pausa_camada)
-	veu_largo(pausa_camada, Color(0.02, 0.02, 0.07, 0.68))
+	veu_largo(pausa_camada, Color(0.02, 0.02, 0.07, 0.72))
 	var p := Panel.new()
-	p.position = Vector2(440, 170)
-	p.size = Vector2(400, 390)
+	p.position = Vector2(120, 70)
+	p.size = Vector2(1040, 580)
 	p.add_theme_stylebox_override("panel", estilo_caixa(Color(0.09, 0.07, 0.22, 0.98), 22, Color(0.95, 0.78, 0.38), 3))
 	pausa_camada.add_child(p)
-	rotulo("⏸ PAUSA", 44, Color(1, 0.85, 0.4), Vector2(440, 195), pausa_camada, 400)
-	var opcoes := [["▶ Continuar", func() -> void: fechar_pausa()],
+	rotulo("⏸ PAUSA", 42, Color(1, 0.85, 0.4), Vector2(150, 92), pausa_camada, 420)
+	rotulo("📜 COMANDOS E COMBOS", 27, Color(0.85, 0.92, 1), Vector2(620, 96), pausa_camada, 500)
+	var comandos := rotulo(COMANDOS_TEXTO, 20, Color(0.94, 0.95, 1), Vector2(620, 140), pausa_camada, 510)
+	comandos.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	comandos.size = Vector2(510, 430)
+	var opcoes: Array = [["▶ Continuar", func() -> void: fechar_pausa()],
 		["🔁 Reiniciar luta", func() -> void: iniciar_luta()],
-		["🏠 Menu principal", func() -> void: mostrar_menu()]]
+		["🏠 Menu principal", func() -> void: mostrar_menu()],
+		["📊 FPS: %s" % ("LIGADO" if dev_fps else "desligado"), func() -> void:
+			dev_fps = not dev_fps
+			fechar_pausa()
+			alternar_pausa()]]
+	if cfg_luta.get("modo", "") == "treino":
+		var nomes_modo := ["parado", "defende", "ataca"]
+		opcoes.append(["🎯 Boneco: %s ▸" % nomes_modo[treino_modo], func() -> void:
+			treino_modo = (treino_modo + 1) % 3
+			fechar_pausa()
+			alternar_pausa()])
 	for i in opcoes.size():
 		var b := Button.new()
 		b.text = opcoes[i][0]
-		b.position = Vector2(500, 275 + i * 88)
-		b.size = Vector2(280, 70)
-		b.add_theme_font_size_override("font_size", 27)
+		b.position = Vector2(170, 165 + i * 86)
+		b.size = Vector2(400, 70)
+		b.add_theme_font_size_override("font_size", 26)
 		b.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
 		b.add_theme_stylebox_override("normal", estilo_caixa(Color(0.18, 0.14, 0.42, 0.97), 16))
 		b.add_theme_stylebox_override("hover", estilo_caixa(Color(0.26, 0.2, 0.56, 0.97), 16))
@@ -2096,6 +2180,7 @@ func alternar_pausa() -> void:
 			tocar("clique", 0.7)
 			acao.call())
 		pausa_camada.add_child(b)
+
 
 func fechar_pausa() -> void:
 	pausado = false
@@ -2141,11 +2226,24 @@ func _process(delta: float) -> void:
 		hitstop_t -= delta_real
 		if hitstop_t <= 0 and estado_luta != "ko":
 			Engine.time_scale = 1.0
+	anuncio_cd = maxf(0.0, anuncio_cd - delta_real)
+	# câmera suave: aproxima quando os lutadores estão perto, segue o meio da ação
+	if estado_luta in ["luta", "ult", "duelo", "ko"]:
+		var dist_cam := absf(lutadores[0].position.x - lutadores[1].position.x)
+		var zoom_alvo := clampf(1.1 - dist_cam / 2600.0, 1.0, 1.085)
+		cam_zoom = lerpf(cam_zoom, zoom_alvo, clampf(delta_real * 3.2, 0.0, 1.0))
+		var meio: float = (lutadores[0].position.x + lutadores[1].position.x) / 2.0 - W / 2.0
+		cam_x = lerpf(cam_x, clampf(-meio * 0.16, -46.0, 46.0), clampf(delta_real * 3.2, 0.0, 1.0))
+	else:
+		cam_zoom = lerpf(cam_zoom, 1.0, clampf(delta_real * 4.0, 0.0, 1.0))
+		cam_x = lerpf(cam_x, 0.0, clampf(delta_real * 4.0, 0.0, 1.0))
+	mundo.scale = Vector2.ONE * cam_zoom
+	var tremor := Vector2.ZERO
 	if shake > 0:
 		shake = maxf(0, shake - delta_real * 55.0)
-		mundo.position = Vector2(desloc_x + rng.randf_range(-shake, shake), rng.randf_range(-shake, shake) * 0.7)
-	else:
-		mundo.position = Vector2(desloc_x, 0)
+		tremor = Vector2(rng.randf_range(-shake, shake), rng.randf_range(-shake, shake) * 0.7)
+	mundo.position = Vector2(desloc_x + W / 2.0 * (1.0 - cam_zoom) + cam_x,
+		H * 0.62 * (1.0 - cam_zoom)) + tremor
 	if anuncio and is_instance_valid(anuncio) and anuncio.modulate.a > 0 and estado_luta == "luta":
 		anuncio.modulate.a = maxf(0, anuncio.modulate.a - delta * 0.75)
 	atualizar_parallax()
@@ -2194,8 +2292,26 @@ func _process(delta: float) -> void:
 			return
 		"ult":
 			ult_t -= delta_real
+			# o alvo continua se movendo: dá para esquivar do ultimate
+			if not ult_pendente.is_empty() and is_instance_valid(ult_pendente.get("alvo")):
+				var alvo_ult: Lutador = ult_pendente.alvo
+				var atacante_ult: Lutador = ult_pendente.atacante
+				if cfg_luta.modo == "mp_net":
+					pass
+				elif alvo_ult.lado == 0:
+					controlar(alvo_ult, atacante_ult, entrada_jogador(), delta)
+				else:
+					var ent_fuga := {"esq": alvo_ult.position.x < atacante_ult.position.x,
+						"dir": alvo_ult.position.x >= atacante_ult.position.x,
+						"pulo": ult_t < 0.35, "dash": ult_t < 0.3 and int(cfg_luta.get("dificuldade", 1)) >= 2}
+					controlar(alvo_ult, atacante_ult, ent_fuga, delta)
 			if ult_t <= 0:
 				executar_ultimate()
+			atualizar_hud(delta)
+			return
+		"duelo":
+			atualizar_duelo(delta)
+			atualizar_projeteis(delta)
 			atualizar_hud(delta)
 			return
 		"ko", "celebracao":
@@ -2279,8 +2395,8 @@ func _process(delta: float) -> void:
 			assist_t[i] = rng.randf_range(5.0, 8.0)
 			assistencia(i)
 		combo_t[i] -= delta
-		if combo_t[i] <= 0:
-			combo[i] = 0
+		if combo_t[i] <= 0 and combo[i] > 0:
+			finalizar_combo(i)
 	atualizar_projeteis(delta)
 	atualizar_hud(delta)
 
@@ -2340,7 +2456,10 @@ func atualizar_hud(delta := 0.0) -> void:
 		var fundo_combo: Panel = hud.combo_fundo0 if i == 0 else hud.combo_fundo1
 		fundo_combo.visible = combo[i] >= 3
 		if combo[i] >= 3:
-			rot.text = "%d HITS!" % combo[i]
+			rot.text = "%d HITS! %d" % [combo[i], int(combo_dano[i])]
+			var rank := rank_combo(combo[i])
+			if rank != "":
+				rot.text += "\n" + rank + "!"
 			if combo[i] != combo_mostrado[i]:
 				combo_mostrado[i] = combo[i]
 				rot.pivot_offset = rot.size / 2.0
@@ -2362,21 +2481,62 @@ func atualizar_hud(delta := 0.0) -> void:
 func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void:
 	if not l.vivo:
 		return
+	# ---- timers de combate ----
 	l.atk_cd = maxf(0, l.atk_cd - delta)
 	l.sopro_cd = maxf(0, l.sopro_cd - delta)
 	l.hurt_t = maxf(0, l.hurt_t - delta)
 	l.invuln_t = maxf(0, l.invuln_t - delta)
+	l.cancel_t = maxf(0, l.cancel_t - delta)
+	l.contra_t = maxf(0, l.contra_t - delta)
+	l.agarrar_cd = maxf(0, l.agarrar_cd - delta)
+	l.teleporte_cd = maxf(0, l.teleporte_cd - delta)
+	l.janela_combo_t = maxf(0, l.janela_combo_t - delta)
+	if l.janela_combo_t <= 0:
+		l.passo_combo = 0
+	l.controle_t = maxf(0, l.controle_t - delta)
+	l.atordoado_t = maxf(0, l.atordoado_t - delta)
+	l.buff_t = maxf(0, l.buff_t - delta)
+	if l.buff_t <= 0:
+		l.buff_dano = 1.0
+	l.flash_t = maxf(0, l.flash_t - delta)
+	l.buf_t = maxf(0, l.buf_t - delta)
+	if l.buf_t <= 0:
+		l.buf_acao = ""
 	l.pose_t -= delta
+	# golpe agendado sai após o startup (janela de contra-ataque)
+	if l.startup_t > 0:
+		l.startup_t -= delta
+		if l.startup_t <= 0 and not l.pendente.is_empty():
+			var pend: Dictionary = l.pendente
+			l.pendente = {}
+			executar_pendente(l, alvo, pend)
 	var no_chao := l.position.y >= CHAO - 1
-	l.defendendo = bool(ent.get("defesa", false)) and no_chao and l.hurt_t <= 0
+	var caido := l.caido_t > 0
+	if caido:
+		l.caido_t -= delta
+		if l.caido_t <= 0:
+			l.levantando_t = 0.45
+	elif l.levantando_t > 0:
+		l.levantando_t -= delta
+	var pode_agir: bool = l.hurt_t <= 0 and not caido and l.atordoado_t <= 0
+	# ---- defesa (parry = apertar no instante certo) ----
+	var quer_defesa: bool = bool(ent.get("defesa", false)) and no_chao and pode_agir and l.dash_t <= 0
+	if quer_defesa and not l.defendendo:
+		l.defesa_tempo = 0.0
+	elif quer_defesa:
+		l.defesa_tempo += delta
+	else:
+		l.defesa_tempo = 9.0
+	l.defendendo = quer_defesa
 	l.escudo.visible = l.defendendo
 	if l.defendendo:
 		var pulso := 1.0 + sin(tempo_global * 10.0) * 0.04
 		l.escudo.scale = Vector2.ONE * pulso * l.escala
+		l.escudo.color = Color(1, 0.95, 0.55, 0.5) if l.defesa_tempo <= 0.16 else Color(0.5, 0.85, 1.0, 0.26)
 	if dev_mana and l.eh_jogador:
 		l.mana = 100.0
-	l.carregando = bool(ent.get("carregar", false)) and no_chao and not l.defendendo and l.hurt_t <= 0
-	# aura de chamas ao carregar; chamas menores quando o ultimate está pronto
+	# ---- carregar mana: rápido, mas parado e vulnerável ----
+	l.carregando = bool(ent.get("carregar", false)) and no_chao and not l.defendendo and pode_agir and l.dash_t <= 0
 	l.aura.emitting = l.carregando or (l.mana >= 100.0 and estado_luta == "luta")
 	var qtd_aura := 110 if l.carregando else 44
 	if l.aura.amount != qtd_aura:
@@ -2385,8 +2545,7 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 	l.circulo.visible = l.carregando
 	if l.carregando:
 		l.circulo.rotation += delta * 2.6
-	if l.carregando:
-		l.mana = minf(100, l.mana + delta * 26)
+		l.mana = minf(100, l.mana + delta * 38.0)
 		l.anel_aura.scale = Vector2.ONE * l.escala * (1.0 + sin(tempo_global * 14.0) * 0.16)
 		shake = maxf(shake, 1.1)
 		if rng.randf() < delta * 9.0:
@@ -2394,87 +2553,122 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 		if rng.randf() < delta * 2.0:
 			tocar("carga_crescente", 0.3)
 	elif not bool(ent.get("rajada", false)):
-		l.mana = minf(100, l.mana + delta * 3.2)
+		l.mana = minf(100, l.mana + delta * 2.6)
 	var mov := 0
 	if ent.get("esq", false): mov -= 1
 	if ent.get("dir", false): mov += 1
-	var rajando := bool(ent.get("rajada", false)) and l.mana > 1.0 and l.hurt_t <= 0 and not l.defendendo and not l.carregando
+	var rajando := bool(ent.get("rajada", false)) and l.mana > 1.0 and pode_agir and not l.defendendo and not l.carregando and l.dash_t <= 0
+	var fator_lentidao := 0.45 if l.controle_t > 0 else 1.0
+	# ---- movimento / dash / perseguição ----
 	if l.dash_t > 0:
 		l.dash_t -= delta
-		l.position.x += l.dash_dir * 1090.0 * delta
+		l.position.x += l.dash_dir * 1120.0 * delta
 		l.fantasma_t -= delta
 		if l.fantasma_t <= 0:
-			l.fantasma_t = 0.032
+			l.fantasma_t = 0.03
 			afterimage(l)
-	elif mov != 0 and not l.defendendo and not l.carregando and not rajando and l.hurt_t <= 0:
-		l.dir = mov
-		l.position.x += mov * l.vel * delta
+		# perseguição: chegou perto = ataca sozinho
+		if l.perseguindo and absf(alvo.position.x - l.position.x) <= 152.0 and absf(alvo.position.y - l.position.y) < 170.0:
+			l.perseguindo = false
+			l.dash_t = 0.0
+			l.atk_cd = 0.0
+			atacar(l, alvo, false, true)
+		if l.dash_t <= 0:
+			l.perseguindo = false
+	elif mov != 0 and not l.defendendo and not l.carregando and not rajando and pode_agir:
+		l.dir = mov  # virar de lado instantâneo
+		var vel_mov := l.vel * fator_lentidao * (1.0 if no_chao else 0.92)
+		l.position.x += mov * vel_mov * delta
 		if no_chao:
 			l.andar_t += delta
 			l.poeira_t -= delta
 			if l.poeira_t <= 0:
-				l.poeira_t = 0.24
+				l.poeira_t = 0.22
 				poeira_chao(l.position, 2)
-	# empurrão físico (knockback / sopro)
+	# empurrão físico (knockback / sopro / lançamento)
 	if absf(l.vx) > 1.0:
 		l.position.x += l.vx * delta
-		l.vx = move_toward(l.vx, 0.0, (1700.0 if no_chao else 500.0) * delta)
-	if bool(ent.get("pulo", false)) and not l.get_meta("pulo_segurado", false) and l.hurt_t <= 0 and not l.defendendo:
+		l.vx = move_toward(l.vx, 0.0, (1750.0 if no_chao else 420.0) * delta)
+	# ---- pulo duplo + queda rápida (🛡/⬇ no ar) ----
+	if bool(ent.get("pulo", false)) and not l.get_meta("pulo_segurado", false) and pode_agir and not l.defendendo:
 		if no_chao:
-			l.vy = -825
+			l.vy = -840
 			l.pulos = 1
+			l.caido_t = 0.0
+			l.levantando_t = 0.0
 			poeira_chao(l.position, 6)
 			tocar("pulo", 0.6)
 		elif l.pulos < 2:
-			l.vy = -720
+			l.vy = -730
 			l.pulos = 2
 			particulas(l.position + Vector2(0, -26), Color(0.8, 0.9, 1), 12, 140)
 			tocar("pulo", 0.6)
 	l.set_meta("pulo_segurado", bool(ent.get("pulo", false)))
-	# gravidade + pouso
 	if l.position.y < CHAO or l.vy < 0:
 		var vy_antes := l.vy
-		l.vy += 2060.0 * delta
+		var grav := 2060.0
+		if bool(ent.get("baixo", false)) and l.vy > -120.0 and pode_agir:
+			grav = 4600.0  # queda rápida
+			if rng.randf() < delta * 22.0:
+				linhas_velocidade(l.position, 0, Color(0.85, 0.92, 1))
+		l.vy += grav * delta
 		l.position.y += l.vy * delta
 		if l.position.y >= CHAO:
 			l.position.y = CHAO
 			l.vy = 0
 			l.pulos = 0
-			if vy_antes > 520.0:
+			l.dash_aereo_usado = false
+			l.juggle_n = 0
+			if vy_antes > 900.0 and l.hurt_t > 0:
+				# caiu de lançamento: fica caído um instante (dá p/ levantar atacando)
+				l.caido_t = 0.72
+				l.hurt_t = 0.0
+				poeira_chao(l.position, 16)
+				shake = maxf(shake, 4.0)
+				tocar("impacto", 0.5)
+				marca_chao(l.position)
+			elif vy_antes > 520.0:
 				poeira_chao(l.position, 12)
 				achatamento(l)
+	# bordas da arena + wall bounce
+	var vx_antes_parede := l.vx
 	l.position.x = clampf(l.position.x, arena_min(), arena_max())
-	if l.position.x <= arena_min() or l.position.x >= arena_max():
-		l.vx = 0.0
-	# ações (borda de subida)
-	acao_borda(l, ent, "atq", func() -> void: atacar(l, alvo, false))
-	acao_borda(l, ent, "pesado", func() -> void: atacar(l, alvo, true))
-	acao_borda(l, ent, "dash", func() -> void: dash(l, alvo))
-	acao_borda(l, ent, "sopro", func() -> void: sopro(l, alvo))
-	acao_borda(l, ent, "esp1", func() -> void: especial(l, alvo, 0))
-	acao_borda(l, ent, "esp2", func() -> void: especial(l, alvo, 1))
-	acao_borda(l, ent, "ult", func() -> void: ultimate(l, alvo))
-	if l.eh_jogador:
-		acao_borda(l, ent, "tag", func() -> void: trocar(0))
-	# rajada contínua (segurar)
+	if l.position.x <= arena_min() + 1.0 or l.position.x >= arena_max() - 1.0:
+		if absf(vx_antes_parede) > 560.0 and l.position.y < CHAO - 30.0 and l.hurt_t > 0:
+			l.vx = -vx_antes_parede * 0.52
+			l.vy = minf(l.vy, -430.0)
+			l.hurt_t = maxf(l.hurt_t, 0.34)
+			shake = maxf(shake, 7.0)
+			impacto_visual(Vector2(l.position.x, l.position.y - 110), Color(1, 0.85, 0.45), 52.0)
+			anunciar("💥 WALL BOUNCE!", Color(1, 0.8, 0.4))
+			tocar("impacto", 0.9)
+		elif absf(l.vx) > 0.0 and signf(l.vx) == signf(l.position.x - W / 2.0):
+			l.vx = 0.0
+	# ---- ações com buffer + cancelamentos ----
+	processar_acoes(l, alvo, ent, delta)
+	# rajada contínua (segurar Z)
 	if rajando:
 		l.dir = 1 if alvo.position.x >= l.position.x else -1
 		l.rajada_t -= delta
 		if l.rajada_t <= 0:
 			l.rajada_t = 0.1
-			l.mana = maxf(0.0, l.mana - 2.4)
+			l.mana = maxf(0.0, l.mana - 2.3)
 			l.set_pose(12 if l.combo_idx % 2 == 0 else 8)
 			l.combo_idx += 1
 			l.pose_t = 0.12
-			lancar_projetil(l, alvo, l.magia * 0.13, 930.0, 9.5, l.cor, "", false, 0.95)
+			lancar_projetil(l, alvo, l.magia * 0.105, 950.0, 9.5, l.cor, "", false, 0.95, "rajada")
 			if rng.randf() < 0.5:
-				tocar("feitico", 0.32)
-	# pose final por prioridade
+				tocar("feitico", 0.3)
+	# ---- pose final por prioridade ----
 	no_chao = l.position.y >= CHAO - 1
-	if l.hurt_t > 0:
+	if l.caido_t > 0:
+		l.set_pose(16)
+	elif l.hurt_t > 0:
+		l.set_pose(15)
+	elif l.atordoado_t > 0:
 		l.set_pose(15)
 	elif l.pose_t > 0:
-		pass  # mantém pose da ação
+		pass
 	elif l.defendendo:
 		l.set_pose(14)
 	elif l.carregando:
@@ -2483,20 +2677,87 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 		l.set_pose(7)
 	elif not no_chao:
 		l.set_pose(6)
-	elif mov != 0:
-		l.set_pose(2 + int(l.andar_t / 0.13) % 4)
+	elif mov != 0 and pode_agir:
+		l.set_pose(2 + int(l.andar_t / 0.12) % 4)
 	else:
 		l.idle_t += delta
 		l.set_pose(0 if int(l.idle_t / 0.48) % 2 == 0 else 1)
 	l.sprite.flip_h = l.dir < 0
-	l.sprite.position.y = l.base_sprite_y + (sin(tempo_global * 3.0 + l.lado * 1.7) * 3.0 if no_chao and mov == 0 and l.hurt_t <= 0 else 0.0)
-	if l.hurt_t > 0.12:
+	l.sprite.position.y = l.base_sprite_y + (sin(tempo_global * 3.0 + l.lado * 1.7) * 3.0 if no_chao and mov == 0 and l.hurt_t <= 0 and l.caido_t <= 0 else 0.0)
+	if l.flash_t > 0:
+		l.sprite.modulate = Color(2.2, 2.2, 2.2)
+	elif l.hurt_t > 0.12:
 		l.sprite.modulate = Color(1.5, 0.55, 0.5)
 	elif l.invuln_t > 0 and estado_luta == "luta":
 		l.sprite.modulate.a = 0.55 + 0.45 * absf(sin(tempo_global * 16.0))
 	else:
 		l.sprite.modulate = Color.WHITE
 	ajustar_sombra(l)
+
+## Buffer de inputs + cancelamentos: apertar um pouco antes guarda o comando;
+## combo pode cancelar em especial/dash/teleporte quando o golpe conecta.
+func processar_acoes(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void:
+	var ordem := ["agarrar", "teleporte", "ult", "esp2", "esp1", "pesado", "atq", "sopro", "dash"]
+	if l.eh_jogador:
+		ordem.append("tag")
+	# registra bordas novas no buffer
+	for chave in ordem:
+		var agora := bool(ent.get(chave, false))
+		var antes := bool(l.get_meta("b_" + chave, false))
+		l.set_meta("b_" + chave, agora)
+		if agora and not antes:
+			l.buf_acao = chave
+			l.buf_t = 0.2
+			if chave == "teleporte":
+				l.set_meta("buf_teleporte_dir", int(ent.get("teleporte_dir", 0)))
+	if l.buf_acao == "":
+		return
+	var acao := l.buf_acao
+	# levantar atacando: 👊 enquanto caído/levantando
+	if acao == "atq" and (l.caido_t > 0 or l.levantando_t > 0):
+		l.caido_t = 0.0
+		l.levantando_t = 0.0
+		l.invuln_t = maxf(l.invuln_t, 0.34)
+		l.atk_cd = 0.0
+		anunciar("⚡ LEVANTOU ATACANDO!", Color(0.85, 0.95, 1))
+		if atacar(l, alvo, true):
+			l.buf_acao = ""
+		return
+	if l.hurt_t > 0 or l.caido_t > 0 or l.atordoado_t > 0 or not l.vivo:
+		return  # buffer espera (e expira sozinho)
+	var cancelavel: bool = acao in ["esp1", "esp2", "dash", "teleporte", "ult"]
+	if l.atk_cd > 0 and not (cancelavel and l.cancel_t > 0):
+		# cadeia de leves pode emendar um pouco antes do fim da recuperação
+		if not (acao == "atq" and l.atk_cd <= 0.13):
+			return
+	var ok := false
+	match acao:
+		"atq": ok = atacar(l, alvo, false)
+		"pesado": ok = atacar(l, alvo, true)
+		"dash": ok = dash(l, alvo)
+		"sopro": ok = sopro(l, alvo)
+		"esp1": ok = especial(l, alvo, 0)
+		"esp2": ok = especial(l, alvo, 1)
+		"ult": ok = ultimate(l, alvo)
+		"agarrar": ok = agarrar(l, alvo)
+		"teleporte": ok = teleporte(l, alvo, int(l.get_meta("buf_teleporte_dir", 0)))
+		"tag":
+			trocar(0)
+			ok = true
+	if ok:
+		l.buf_acao = ""
+		l.buf_t = 0.0
+		l.cancel_t = 0.0
+
+func executar_pendente(l: Lutador, alvo: Lutador, pend: Dictionary) -> void:
+	match String(pend.get("tipo", "")):
+		"leve", "pesado":
+			resolver_golpe(l, alvo, bool(pend.get("pesado", false)), int(pend.get("passo", 0)), bool(pend.get("perseguicao", false)))
+		"especial":
+			disparar_especial(l, alvo, int(pend.get("idx", 0)))
+		"agarrar":
+			resolver_agarrar(l, alvo)
+
 
 func achatamento(l: Lutador) -> void:
 	var base := l.escala_sprite
@@ -2538,21 +2799,22 @@ func atualizar_fantasmas(delta: float) -> void:
 			f.no.scale = Vector2.ONE * lerpf(1.0, float(f.no.get_meta("cresce")), prog)
 			f.no.modulate.a = float(f.get("alfa_max", 0.9)) * (1.0 - prog)
 
-func acao_borda(l: Lutador, ent: Dictionary, chave: String, fn: Callable) -> void:
-	var agora := bool(ent.get(chave, false))
-	var antes := bool(l.get_meta("b_" + chave, false))
-	l.set_meta("b_" + chave, agora)
-	if agora and not antes:
-		fn.call()
-
-func dash(l: Lutador, alvo: Lutador) -> void:
-	if l.atk_cd > 0 or l.hurt_t > 0:
-		return
-	l.atk_cd = 0.45
-	l.dash_t = 0.22
+func dash(l: Lutador, alvo: Lutador) -> bool:
+	if l.hurt_t > 0 or l.caido_t > 0 or l.atordoado_t > 0 or l.defendendo or l.carregando or not l.vivo:
+		return false
+	var no_ar := l.position.y < CHAO - 1
+	if no_ar and l.dash_aereo_usado:
+		return false
+	if no_ar:
+		l.dash_aereo_usado = true
+		l.vy = minf(l.vy, 0.0)
+	l.atk_cd = 0.34
+	l.dash_t = 0.2
 	l.fantasma_t = 0.0
-	# perseguição: dash em direção ao oponente se estiver longe
-	l.dash_dir = signi(int(alvo.position.x - l.position.x)) if absf(alvo.position.x - l.position.x) > 205 else l.dir
+	l.invuln_t = maxf(l.invuln_t, 0.17)  # i-frames curtos
+	var dist := alvo.position.x - l.position.x
+	l.perseguindo = absf(dist) > 235.0
+	l.dash_dir = signi(int(dist)) if l.perseguindo else l.dir
 	if l.dash_dir == 0:
 		l.dash_dir = l.dir
 	l.dir = l.dash_dir
@@ -2560,70 +2822,221 @@ func dash(l: Lutador, alvo: Lutador) -> void:
 	l.pose_t = 0.24
 	linhas_velocidade(l.position, l.dash_dir, l.cor)
 	tocar("dash", 0.7)
+	return true
 
-func atacar(l: Lutador, alvo: Lutador, pesado: bool) -> void:
-	if l.atk_cd > 0 or l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0:
-		return
-	l.atk_cd = 0.62 if pesado else 0.34
+func atacar(l: Lutador, alvo: Lutador, pesado: bool, perseguicao := false) -> bool:
+	if l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0 or l.caido_t > 0 or l.atordoado_t > 0:
+		return false
+	l.atk_cd = 0.58 if pesado else 0.3
 	l.dir = 1 if alvo.position.x >= l.position.x else -1
+	var passo := l.passo_combo
 	if pesado:
 		l.set_pose(11)
+		l.pose_t = 0.3
+		l.startup_t = 0.15
 	else:
-		l.set_pose(8 + l.combo_idx % 3)
-		l.combo_idx += 1
-	l.pose_t = 0.24 if pesado else 0.2
-	particulas(l.position + Vector2(l.dir * 84, -132), l.cor.lightened(0.35), 7, 210)
-	tocar("grito", 0.45)
+		l.set_pose(8 + passo % 3 if passo < 4 else 11)
+		l.pose_t = 0.22
+		l.startup_t = 0.055
+		l.janela_combo_t = 0.95
+	l.pendente = {"tipo": "pesado" if pesado else "leve", "pesado": pesado,
+		"passo": passo, "perseguicao": perseguicao}
+	# avanço curto do golpe (lunge) — ajuda a cadeia a conectar
+	l.position.x = clampf(l.position.x + l.dir * (26.0 if pesado else 17.0), arena_min(), arena_max())
+	particulas(l.position + Vector2(l.dir * 80, -130), l.cor.lightened(0.35), 6, 200)
+	if pesado or passo >= 4:
+		tocar("grito", 0.4)
+	return true
+
+func resolver_golpe(l: Lutador, alvo: Lutador, pesado: bool, passo: int, perseguicao: bool) -> void:
 	var dist := absf(alvo.position.x - l.position.x)
-	var alcance := 168.0 if pesado else 148.0
-	if dist <= alcance and absf(alvo.position.y - l.position.y) < 150:
-		var dano := l.poder * (1.05 if pesado else 0.55) * rng.randf_range(0.9, 1.15)
-		aplicar_dano(alvo, dano, l, 300.0 if pesado else 140.0, pesado)
+	var alcance := (178.0 if pesado else 158.0) * (0.85 + 0.15 * l.escala)
+	var aereo := l.position.y < CHAO - 1
+	if dist <= alcance and absf(alvo.position.y - l.position.y) < 172:
+		var dano: float
+		var empurrao: float
+		var lancar := 0.0
+		var forte := pesado
+		if pesado:
+			dano = l.poder * 0.98
+			empurrao = 430.0
+			lancar = 470.0
+		else:
+			dano = l.poder * [0.46, 0.48, 0.51, 0.55, 0.72][clampi(passo, 0, 4)]
+			empurrao = 105.0 + passo * 26.0
+			if passo >= 4:  # finalizador da cadeia lança o oponente
+				empurrao = 540.0
+				lancar = 570.0
+				forte = true
+		if aereo:
+			dano *= 0.92
+			if l.vy > 260.0:  # ataque aéreo descendo = spike
+				lancar = 0.0
+				empurrao = 260.0
+		if perseguicao:
+			dano *= 1.15
+		dano *= rng.randf_range(0.92, 1.12)
+		var limpo := aplicar_dano(alvo, dano, l, empurrao, forte, "pesado" if pesado else "leve", "", lancar)
+		if limpo:
+			l.cancel_t = 0.3  # conectou: pode cancelar em especial/dash/teleporte
+			if not pesado:
+				l.passo_combo = (passo + 1) % 5
+				l.janela_combo_t = 0.95
+		elif alvo.defendendo and pesado:
+			anunciar("🛡💥 QUEBRA DE DEFESA!", Color(1, 0.75, 0.4))
 	else:
 		particulas(l.position + Vector2(l.dir * 76, -120), l.cor, 6, 160)
+		tocar("dash", 0.25)
 
-func sopro(l: Lutador, alvo: Lutador) -> void:
-	if l.sopro_cd > 0 or l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0:
-		return
-	l.sopro_cd = 1.15
+func sopro(l: Lutador, alvo: Lutador) -> bool:
+	if l.sopro_cd > 0 or l.defendendo or l.carregando or not l.vivo or l.hurt_t > 0 or l.caido_t > 0:
+		return false
+	l.sopro_cd = 1.1
+	l.atk_cd = maxf(l.atk_cd, 0.34)
 	l.dir = 1 if alvo.position.x >= l.position.x else -1
 	l.set_pose(12)
 	l.pose_t = 0.3
 	tocar("dash", 0.9)
-	# cone de vento
 	for i in 16:
 		var dist := rng.randf_range(42.0, 300.0)
 		particulas(l.position + Vector2(l.dir * dist, -112 + rng.randf_range(-56, 56)),
 			Color(0.85, 0.95, 1, 0.85), 1, 220)
 	var dist_alvo := absf(alvo.position.x - l.position.x)
-	if dist_alvo <= 325.0 and absf(alvo.position.y - l.position.y) < 178.0:
-		aplicar_dano(alvo, 9.0, l, 560.0)
+	if dist_alvo <= 330.0 and absf(alvo.position.y - l.position.y) < 182.0:
+		aplicar_dano(alvo, 8.0, l, 600.0, false, "sopro")
 		anunciar("💨 SOPRO!", Color(0.8, 0.95, 1))
+	return true
 
-func especial(l: Lutador, alvo: Lutador, idx: int) -> void:
-	var custo := 30.0 if idx == 0 else 45.0
-	if l.atk_cd > 0 or l.mana < custo or not l.vivo or l.hurt_t > 0:
-		return
-	l.mana -= custo
-	l.atk_cd = 0.55
-	l.set_pose(12)
-	l.pose_t = 0.32
+## Agarrão (🛡+👊): de perto, ignora defesa e parry.
+func agarrar(l: Lutador, alvo: Lutador) -> bool:
+	if l.agarrar_cd > 0 or l.carregando or not l.vivo or l.hurt_t > 0 or l.caido_t > 0:
+		return false
+	l.agarrar_cd = 1.15
+	l.atk_cd = 0.52
 	l.dir = 1 if alvo.position.x >= l.position.x else -1
+	l.set_pose(11)
+	l.pose_t = 0.34
+	l.startup_t = 0.13
+	l.pendente = {"tipo": "agarrar"}
+	l.position.x = clampf(l.position.x + l.dir * 22.0, arena_min(), arena_max())
+	tocar("grito", 0.5)
+	return true
+
+func resolver_agarrar(l: Lutador, alvo: Lutador) -> void:
+	if absf(alvo.position.x - l.position.x) <= 126.0 and absf(alvo.position.y - l.position.y) < 150.0:
+		anunciar("🤼 AGARRÃO!", Color(1, 0.8, 0.45))
+		if aplicar_dano(alvo, l.poder * 0.74, l, 470.0, true, "agarrar", "", 390.0):
+			l.cancel_t = 0.3
+			l.mana = minf(100.0, l.mana + 8.0)
+	else:
+		particulas(l.position + Vector2(l.dir * 70, -118), l.cor, 7, 170)
+
+## Teleporte/Aparição (direção+🛡): some e reaparece, gasta mana, tem i-frames.
+func teleporte(l: Lutador, alvo: Lutador, dir_pedida: int) -> bool:
+	if l.teleporte_cd > 0 or l.mana < 12.0 or not l.vivo or l.hurt_t > 0 or l.caido_t > 0:
+		return false
+	l.teleporte_cd = 0.85
+	l.mana -= 12.0
+	l.atk_cd = maxf(l.atk_cd, 0.16)
+	var dir_t := dir_pedida if dir_pedida != 0 else l.dir
+	particulas(l.position + Vector2(0, -104), l.cor.lightened(0.3), 26, 280)
+	anel_choque(l.position + Vector2(0, -104), l.cor, 78.0)
+	l.position.x = clampf(l.position.x + dir_t * 305.0, arena_min(), arena_max())
+	l.dir = 1 if alvo.position.x >= l.position.x else -1
+	l.invuln_t = maxf(l.invuln_t, 0.22)
+	l.set_pose(18)
+	l.pose_t = 0.26
+	particulas(l.position + Vector2(0, -104), l.cor.lightened(0.3), 26, 280)
+	anel_choque(l.position + Vector2(0, -104), l.cor, 78.0)
+	tocar("dash", 0.85)
+	tocar("feitico", 0.5)
+	return true
+
+## Função de cada especial: dano, controle, cura, buff ou rajada múltipla.
+func categoria_especial(id: String, idx: int) -> Dictionary:
+	var nome: String = Dados.LUTADORES[id][8 + idx]
+	if nome.contains("Herbivicus") or nome.contains("Guarda-Chuva") or nome.contains("Patrono Gigante") or nome.contains("Sempre"):
+		return {"tipo": "cura", "efeito": "", "mult": 0.0}
+	if nome.contains("Vigilância") or nome.contains("Lumos") or nome.contains("Brilho") or nome.contains("Liberdade") or nome.contains("Riddikulus"):
+		return {"tipo": "buff", "efeito": "", "mult": 0.0}
+	if nome.contains("Fogos") or nome.contains("Gemialidades") or nome.contains("Dragão de Fogo"):
+		return {"tipo": "multi", "efeito": "", "mult": 0.42}
+	var efeito := ""
+	if nome.contains("Petrificus") or nome.contains("Incarcerous"):
+		efeito = "atordoa"
+	elif nome.contains("Confundo") or nome.contains("Transfiguração") or nome.contains("Pântano") or nome.contains("Slugulus") or nome.contains("Decreto") or nome.contains("Legilimens"):
+		efeito = "lentidao"
+	elif nome.contains("Expelliarmus"):
+		efeito = "desarma"
+	elif nome.contains("Levioso"):
+		efeito = "levita"
+	elif nome.contains("Crucio"):
+		efeito = "dreno"
+	if efeito != "":
+		return {"tipo": "controle", "efeito": efeito, "mult": 0.62 if idx == 0 else 0.85}
+	return {"tipo": "dano", "efeito": "", "mult": 0.88 if idx == 0 else 1.26}
+
+func especial(l: Lutador, alvo: Lutador, idx: int) -> bool:
+	var custo := 28.0 if idx == 0 else 42.0
+	if l.mana < custo or not l.vivo or l.hurt_t > 0 or l.caido_t > 0 or l.atordoado_t > 0:
+		return false
+	l.mana -= custo
+	l.atk_cd = 0.52 if idx == 0 else 0.62
+	l.set_pose(12)
+	l.pose_t = 0.34
+	l.dir = 1 if alvo.position.x >= l.position.x else -1
+	l.startup_t = 0.12 if idx == 0 else 0.18
+	l.pendente = {"tipo": "especial", "idx": idx}
 	var nome_feitico: String = Dados.LUTADORES[l.id][8 + idx]
 	anunciar(nome_feitico + "!", l.cor.lightened(0.35))
 	falar(l, "especial")
 	tocar("feitico" if idx == 0 else "feitico_pesado")
 	anel_choque(l.position + Vector2(l.dir * 74, -120 * l.escala), l.cor, 76.0)
-	lancar_projetil(l, alvo, l.magia * (0.85 if idx == 0 else 1.25), 865.0, 16.0, l.cor, nome_feitico)
+	return true
 
-func ultimate(l: Lutador, alvo: Lutador) -> void:
-	if l.mana < 100 or estado_luta != "luta" or not l.vivo:
-		return
+func disparar_especial(l: Lutador, alvo: Lutador, idx: int) -> void:
+	var cat := categoria_especial(l.id, idx)
+	var nome_feitico: String = Dados.LUTADORES[l.id][8 + idx]
+	match String(cat.tipo):
+		"cura":
+			var cura := 52.0 + l.magia * 0.4
+			l.hp = minf(l.maxhp, l.hp + cura)
+			flutuante(l.position + Vector2(-30, -220 * l.escala), "+%d" % int(cura), Color(0.55, 1, 0.65))
+			particulas(l.position + Vector2(0, -104), Color(0.55, 1, 0.65), 30, 240)
+			tocar("cura", 0.85)
+			atualizar_hud()
+		"buff":
+			l.buff_t = 6.0
+			l.buff_dano = 1.3
+			l.mana = minf(100.0, l.mana + 14.0)
+			flutuante(l.position + Vector2(-52, -220 * l.escala), "PODER ↑", Color(1, 0.9, 0.45))
+			particulas(l.position + Vector2(0, -104), Color(1, 0.9, 0.45), 30, 260)
+			tocar("cura", 0.7)
+		"multi":
+			for k in 3:
+				lancar_projetil(l, alvo, l.magia * float(cat.mult), 760.0 + k * 90.0, 13.0,
+					l.cor, nome_feitico, false, 1.6, "especial", "", "arco" if k != 1 else "reto",
+					Vector2.ZERO, (k - 1) * 120.0)
+		_:
+			var traj := "reto"
+			if nome_feitico.contains("Confundo") or nome_feitico.contains("Serpensortia") or nome_feitico.contains("Nargles"):
+				traj = "seno"
+			elif nome_feitico.contains("Bombarda") or nome_feitico.contains("Fogos"):
+				traj = "arco"
+			elif nome_feitico.contains("Patronum") or nome_feitico.contains("Expelliarmus") or nome_feitico.contains("Lumos"):
+				traj = "persegue"
+			var vel := (790.0 + l.magia * 3.2) if idx == 0 else (650.0 + l.magia * 2.2)
+			lancar_projetil(l, alvo, l.magia * float(cat.mult), vel, 15.0 if idx == 0 else 21.0,
+				l.cor, nome_feitico, false, 2.0, "especial", String(cat.efeito), traj)
+
+func ultimate(l: Lutador, alvo: Lutador) -> bool:
+	if l.mana < 100 or estado_luta != "luta" or not l.vivo or l.hurt_t > 0 or l.caido_t > 0:
+		return false
 	l.mana = 0
 	l.set_pose(13)
 	l.pose_t = 0.6
 	estado_luta = "ult"
-	ult_t = 1.25
+	ult_t = 1.05
 	ult_pendente = {"atacante": l, "alvo": alvo}
 	falar(l, "ultimate", Dados.LUTADORES[l.id][10] + "!")
 	l.circulo.visible = true
@@ -2651,6 +3064,7 @@ func ultimate(l: Lutador, alvo: Lutador) -> void:
 		Vector2(490 if l.lado == 0 else 50, 318), camada, 740)
 	rotulo(l.nome, 32, Color.WHITE, Vector2(490 if l.lado == 0 else 50, 402), camada, 740)
 	particulas(l.position + Vector2(0, -112), l.cor, 34, 300)
+	return true
 
 func executar_ultimate() -> void:
 	var camada := conteudo_ui.get_node_or_null("ult_camada")
@@ -2661,22 +3075,23 @@ func executar_ultimate() -> void:
 	var alvo: Lutador = ult_pendente.alvo
 	if not is_instance_valid(l) or not is_instance_valid(alvo):
 		return
-	shake = 16
+	shake = 15
 	l.circulo.visible = false
 	l.aura.emitting = false
 	l.anel_aura.visible = false
+	l.dir = 1 if alvo.position.x >= l.position.x else -1
 	tocar("explosao")
 	tocar("vfx_feixe", 0.9)
 	anel_choque(l.position + Vector2(0, -112), l.cor, 235.0)
 	linhas_velocidade(l.position, l.dir, l.cor)
 	l.set_pose(13)
 	l.pose_t = 0.45
-	# feixe grosso + projétil gigante
+	l.atk_cd = 0.7
+	# mira no ponto onde o alvo está AGORA: dá para esquivar com dash/pulo/teleporte
 	var origem := l.position + Vector2(l.dir * 76, -124 * l.escala)
 	var destino := alvo.position + Vector2(0, -100 * alvo.escala)
 	var dirv := (destino - origem).normalized()
 	var perp := Vector2(-dirv.y, dirv.x)
-	# 3 camadas: brilho externo largo, corpo colorido, núcleo branco
 	for camada_feixe in [[58.0, 78.0, Color(l.cor.r, l.cor.g, l.cor.b, 0.22), 14],
 			[32.0, 48.0, Color(l.cor.r, l.cor.g, l.cor.b, 0.6), 15],
 			[12.0, 19.0, Color(1, 1, 1, 0.88), 16]]:
@@ -2691,15 +3106,16 @@ func executar_ultimate() -> void:
 		fantasmas.append({"no": feixe, "vida": 0.42, "vida_max": 0.42, "alfa_max": 1.0})
 	explosao_pixel(destino, l.cor, 0.85)
 	anel_choque(destino, l.cor.lightened(0.3), 170.0)
-	lancar_projetil(l, alvo, l.magia * 2.6, 1110.0, 48.0, l.cor.lightened(0.25), Dados.LUTADORES[l.id][10], true)
+	lancar_projetil(l, alvo, l.magia * 2.5, 980.0, 46.0, l.cor.lightened(0.25),
+		Dados.LUTADORES[l.id][10], true, 1.8, "ult", "", "reto", destino)
 	particulas(origem, l.cor, 46, 360)
 
-func lancar_projetil(l: Lutador, alvo: Lutador, dano: float, velocidade: float, raio: float, cor: Color, nome_feitico := "", ult := false, vida := 2.2) -> void:
+func lancar_projetil(l: Lutador, alvo: Lutador, dano: float, velocidade: float, raio: float, cor: Color, nome_feitico := "", ult := false, vida := 2.2, tipo := "especial", efeito := "", traj := "reto", destino := Vector2.ZERO, desvio_y := 0.0) -> void:
 	var no := Node2D.new()
 	var centro := l.position + Vector2(l.dir * 74, -120 * l.escala)
 	no.position = centro
 	no.z_index = 12
-	var alvo_pos := alvo.position + Vector2(0, -100 * alvo.escala)
+	var alvo_pos := destino if destino != Vector2.ZERO else alvo.position + Vector2(0, -100 * alvo.escala)
 	var dirv := (alvo_pos - centro).normalized()
 	if dirv == Vector2.ZERO:
 		dirv = Vector2(l.dir, 0)
@@ -2736,72 +3152,312 @@ func lancar_projetil(l: Lutador, alvo: Lutador, dano: float, velocidade: float, 
 		var cervo := rotulo("🦌", 84, Color(0.85, 0.95, 1), Vector2(-42, -52), no)
 		cervo.modulate.a = 0.95
 	mundo.add_child(no)
-	projeteis.append({"no": no, "vel": dirv * velocidade, "dano": dano, "lado": l.lado,
-		"raio": raio, "cor": cor, "ult": ult, "vida": vida})
+	projeteis.append({"no": no, "vel": dirv * velocidade + Vector2(0, desvio_y), "dano": dano,
+		"lado": l.lado, "raio": raio, "cor": cor, "ult": ult, "vida": vida,
+		"tipo": tipo, "efeito": efeito, "traj": traj, "tempo": 0.0})
 
 func atualizar_projeteis(delta: float) -> void:
+	# colisão entre feitiços opostos: anulam-se, ultimate atravessa, ult×ult = duelo
+	for i in range(projeteis.size() - 1, -1, -1):
+		if i >= projeteis.size():
+			continue
+		var p: Dictionary = projeteis[i]
+		if not is_instance_valid(p.no):
+			continue
+		for j in range(i - 1, -1, -1):
+			var q: Dictionary = projeteis[j]
+			if int(p.lado) == int(q.lado) or not is_instance_valid(q.no):
+				continue
+			if p.no.position.distance_to(q.no.position) > float(p.raio) + float(q.raio) + 10.0:
+				continue
+			var meio: Vector2 = (p.no.position + q.no.position) / 2.0
+			if bool(p.ult) and bool(q.ult):
+				iniciar_duelo_feixes(p, q, meio)
+				projeteis.remove_at(i)
+				projeteis.remove_at(j)
+			elif bool(p.ult) or bool(q.ult):
+				var forte_p: Dictionary = p if bool(p.ult) else q
+				var fraco_idx := j if bool(p.ult) else i
+				forte_p.dano = float(forte_p.dano) * 0.85
+				explosao_pixel(meio, Color(1, 0.9, 0.55), 0.6)
+				impacto_visual(meio, forte_p.cor, 56.0)
+				tocar("explosao", 0.55)
+				projeteis[fraco_idx].no.queue_free()
+				projeteis.remove_at(fraco_idx)
+			else:
+				explosao_pixel(meio, Color(1, 0.92, 0.6), 0.55)
+				impacto_visual(meio, p.cor, 46.0)
+				particulas(meio, q.cor, 18, 300)
+				tocar("explosao", 0.5)
+				if anuncio_cd <= 0:
+					anunciar("✨ FEITIÇOS SE ANULAM!", Color(1, 0.92, 0.6))
+					anuncio_cd = 1.6
+				p.no.queue_free()
+				q.no.queue_free()
+				projeteis.remove_at(i)
+				projeteis.remove_at(j)
+			break
 	for i in range(projeteis.size() - 1, -1, -1):
 		var p: Dictionary = projeteis[i]
 		var no: Node2D = p.no
 		if not is_instance_valid(no):
 			projeteis.remove_at(i)
 			continue
+		p.tempo = float(p.get("tempo", 0.0)) + delta
+		var alvo: Lutador = lutadores[1 - int(p.lado)]
+		match String(p.get("traj", "reto")):
+			"arco":
+				p.vel.y += 880.0 * delta
+			"persegue":
+				if alvo.vivo:
+					var desejado: Vector2 = (alvo.position + Vector2(0, -100 * alvo.escala) - no.position).normalized() * p.vel.length()
+					p.vel = p.vel.lerp(desejado, clampf(delta * 2.4, 0.0, 1.0))
+			"seno":
+				var perp := Vector2(-p.vel.y, p.vel.x).normalized()
+				no.position += perp * sin(float(p.tempo) * 17.0) * 150.0 * delta
 		no.position += p.vel * delta
 		no.rotation += delta * 6.0
 		p.vida -= delta
-		var alvo: Lutador = lutadores[1 - int(p.lado)]
-		var acertou: bool = alvo.vivo and no.position.distance_to(alvo.position + Vector2(0, -100 * alvo.escala)) < p.raio + 46.0
+		var centro_alvo := alvo.position + Vector2(0, -100 * alvo.escala)
+		var acertou: bool = alvo.vivo and alvo.invuln_t <= 0.02 and no.position.distance_to(centro_alvo) < float(p.raio) + 46.0
 		if acertou:
-			aplicar_dano(alvo, p.dano, lutadores[int(p.lado)], 380.0 if p.ult else 190.0, bool(p.ult))
+			aplicar_dano(alvo, float(p.dano), lutadores[int(p.lado)],
+				400.0 if p.ult else 205.0, bool(p.ult), String(p.get("tipo", "especial")),
+				String(p.get("efeito", "")), 430.0 if p.ult else 0.0)
 			impacto_visual(no.position, p.cor, 82.0 if p.ult else 42.0)
 			no.queue_free()
 			projeteis.remove_at(i)
-		elif p.vida <= 0 or no.position.x < arena_min() - 170 or no.position.x > arena_max() + 170 or no.position.y > CHAO + 36:
+		elif float(p.vida) <= 0 or no.position.x < arena_min() - 170 or no.position.x > arena_max() + 170 or no.position.y > CHAO + 36:
 			particulas(no.position, p.cor, 9, 170)
 			no.queue_free()
 			projeteis.remove_at(i)
 
-func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float, forte := false) -> void:
-	if not alvo.vivo or estado_luta in ["ko", "celebracao", "fim", "vs", "entrada", "ult"]:
+## Duelo de feixes: dois ultimates se encontram e disputam força (aperte 👊!).
+func iniciar_duelo_feixes(p: Dictionary, q: Dictionary, meio: Vector2) -> void:
+	var orb := Polygon2D.new()
+	var pts := PackedVector2Array()
+	for i in 20:
+		var a := TAU * i / 20.0
+		pts.append(Vector2(cos(a), sin(a)) * 54.0)
+	orb.polygon = pts
+	orb.color = Color(1, 0.94, 0.7, 0.95)
+	orb.position = meio
+	orb.z_index = 22
+	mundo.add_child(orb)
+	p.no.queue_free()
+	q.no.queue_free()
+	duelo_feixes = {"no": orb, "t": 2.6,
+		"forca": [float(p.dano) if int(p.lado) == 0 else float(q.dano),
+			float(q.dano) if int(p.lado) == 0 else float(p.dano)]}
+	estado_luta = "duelo"
+	anunciar("⚡ DUELO DE FEIXES! APERTE 👊! ⚡", Color(1, 0.9, 0.5), true)
+	tocar("vfx_feixe", 0.9)
+	shake = maxf(shake, 9.0)
+
+func atualizar_duelo(delta: float) -> void:
+	if duelo_feixes.is_empty():
+		estado_luta = "luta"
 		return
+	var orb: Polygon2D = duelo_feixes.no
+	duelo_feixes.t = float(duelo_feixes.t) - delta
+	# jogador martela 👊; IA empurra conforme a dificuldade
+	if entrada_jogador().get("atq", false):
+		duelo_feixes.forca[0] = float(duelo_feixes.forca[0]) + delta * 260.0
+	var dif := clampi(int(cfg_luta.get("dificuldade", 1)), 0, 3)
+	duelo_feixes.forca[1] = float(duelo_feixes.forca[1]) + delta * [90.0, 150.0, 205.0, 255.0][dif]
+	var diff: float = float(duelo_feixes.forca[0]) - float(duelo_feixes.forca[1])
+	orb.position.x += clampf(diff, -260.0, 260.0) * delta * 1.15
+	orb.scale = Vector2.ONE * (1.0 + sin(tempo_global * 16.0) * 0.14)
+	orb.rotation += delta * 5.0
+	shake = maxf(shake, 5.0)
+	if rng.randf() < delta * 26.0:
+		particulas(orb.position, Color(1, 0.9, 0.55), 5, 330)
+	var x0: float = lutadores[0].position.x + 70.0
+	var x1: float = lutadores[1].position.x - 70.0
+	if float(duelo_feixes.t) <= 0 or orb.position.x <= x0 or orb.position.x >= x1:
+		var vencedor := 0 if diff > 8.0 else (1 if diff < -8.0 else -1)
+		var pos := orb.position
+		orb.queue_free()
+		duelo_feixes = {}
+		estado_luta = "luta"
+		explosao_pixel(pos, Color(1, 0.9, 0.55), 1.15)
+		anel_choque(pos, Color(1, 0.9, 0.55), 210.0)
+		tocar("explosao")
+		shake = 15.0
+		if vencedor == -1:
+			anunciar("⚡ EMPATE DE FORÇA! ⚡", Color(1, 0.92, 0.65), true)
+			aplicar_dano(lutadores[0], 55.0, lutadores[1], 380.0, true, "ult")
+			aplicar_dano(lutadores[1], 55.0, lutadores[0], 380.0, true, "ult")
+		else:
+			anunciar("⚡ %s VENCE O DUELO! ⚡" % lutadores[vencedor].nome, Color(1, 0.9, 0.5), true)
+			aplicar_dano(lutadores[1 - vencedor], 130.0 + minf(90.0, absf(diff) * 0.35),
+				lutadores[vencedor], 520.0, true, "ult", "", 460.0)
+
+## Aplica dano com parry, contra-ataque, juggle, chip e efeitos.
+## Retorna true se foi golpe limpo (sem defesa/parry).
+func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float, forte := false, tipo := "golpe", efeito := "", lancar := 0.0) -> bool:
+	if not alvo.vivo or estado_luta in ["ko", "celebracao", "fim", "vs", "entrada", "ult", "duelo"]:
+		return false
 	if alvo.invuln_t > 0 and estado_luta == "luta":
-		return
+		return false
 	if cfg_luta.modo == "treino" and alvo.lado == 1:
 		dano = minf(dano, maxf(0.0, alvo.hp - 1.0))
 	if dev_dano and atacante.eh_jogador:
 		dano *= 5.0
 	if dev_deus and alvo.eh_jogador:
 		dano = 0.0
-	var defendido := alvo.defendendo
+	# equilíbrio por dificuldade da IA (sem trapaça absurda)
+	if atacante.lado == 1 and cfg_luta.modo not in ["mp_net", "treino"]:
+		dano *= [0.72, 0.88, 1.0, 1.07][clampi(int(cfg_luta.get("dificuldade", 1)), 0, 3)]
+	dano *= atacante.buff_dano
+	# ---- defesa perfeita (parry) ----
+	var janela_parry := 0.12 if tipo == "ult" else 0.16
+	if alvo.defendendo and tipo != "agarrar" and alvo.defesa_tempo <= janela_parry:
+		alvo.contra_t = 0.95
+		alvo.mana = minf(100.0, alvo.mana + 12.0)
+		flash_tela(Color(1, 0.96, 0.7), 0.35)
+		impacto_visual(alvo.position + Vector2(-atacante.dir * 58, -112), Color(1, 0.95, 0.6), 62.0)
+		anel_choque(alvo.position + Vector2(0, -112), Color(1, 0.95, 0.6), 120.0)
+		anunciar("✨ DEFESA PERFEITA!", Color(1, 0.95, 0.65))
+		tocar("defesa", 1.0)
+		tocar("feitico", 0.65)
+		camera_lenta(0.3, 0.32)
+		if tipo in ["leve", "pesado", "agarrar", "sopro"]:
+			atacante.hurt_t = maxf(atacante.hurt_t, 0.34)
+			atacante.atk_cd = maxf(atacante.atk_cd, 0.55)
+			atacante.pendente = {}
+			atacante.startup_t = 0.0
+		atualizar_hud()
+		return false
+	var defendido: bool = alvo.defendendo and tipo != "agarrar"
+	# ---- contra-ataque: acertou durante o startup/carga do oponente ----
+	var contra := false
+	if not defendido and (alvo.startup_t > 0 or alvo.carregando):
+		contra = true
+		dano *= 1.35
+		alvo.pendente = {}
+		alvo.startup_t = 0.0
+		if alvo.carregando:
+			alvo.mana = maxf(0.0, alvo.mana - 15.0)
+	if not defendido and atacante.contra_t > 0:
+		contra = true
+		dano *= 1.4
+		atacante.contra_t = 0.0
+	# ---- juggle: dano decrescente mantendo no ar ----
+	var no_ar := alvo.position.y < CHAO - 24.0
+	if no_ar and combo[atacante.lado] > 0 and not defendido:
+		dano *= maxf(0.45, 1.0 - 0.09 * alvo.juggle_n)
 	if defendido:
-		dano *= 0.18
+		var chip: float = {"leve": 0.12, "pesado": 0.34, "especial": 0.16, "ult": 0.25,
+			"rajada": 0.12, "sopro": 0.1, "assist": 0.14}.get(tipo, 0.15)
+		dano *= chip
 		tocar("defesa", 0.85)
 		particulas(alvo.position + Vector2(0, -108), Color(0.6, 0.9, 1), 16, 240)
 		impacto_visual(alvo.position + Vector2(-atacante.dir * 56, -112), Color(0.6, 0.9, 1), 34.0)
+		alvo.mana = minf(100.0, alvo.mana + 7.0)
 	else:
-		if forte:
+		if forte or contra:
 			falar(alvo, "dor")
 			anel_choque(alvo.position + Vector2(0, -112), atacante.cor, 112.0)
-		tocar("impacto", 0.9 if forte else 0.75)
-		impacto_visual(alvo.position + Vector2(0, -112 * alvo.escala), atacante.cor, 54.0 if forte else 33.0)
+		tocar("impacto", clampf(0.5 + dano / 130.0, 0.5, 1.0))
+		impacto_visual(alvo.position + Vector2(0, -112 * alvo.escala), atacante.cor,
+			58.0 if forte else 34.0)
+		if contra:
+			anunciar("⚡ CONTRA-ATAQUE!", Color(1, 0.72, 0.35))
+			flash_tela(Color(1, 0.8, 0.45), 0.22)
+			camera_lenta(0.22, 0.4)
 	alvo.hp = maxf(0, alvo.hp - dano)
-	alvo.hurt_t = 0.3 if not defendido else 0.1
-	alvo.set_pose(15)
-	alvo.pose_t = 0.28
-	alvo.vx = atacante.dir * empurrao * (0.45 if defendido else 1.9)
-	if forte and not defendido:
-		alvo.vy = minf(alvo.vy, -260.0)
-		hitstop(0.09)
-	atacante.mana = minf(100, atacante.mana + 5)
-	alvo.mana = minf(100, alvo.mana + 4)
-	combo[atacante.lado] += 1
-	combo_t[atacante.lado] = 1.6
+	alvo.flash_t = 0.09
+	if defendido:
+		alvo.hurt_t = 0.3 if tipo == "pesado" else 0.13
+		alvo.vx = atacante.dir * empurrao * 0.55
+	else:
+		alvo.hurt_t = 0.34 if forte else 0.29
+		alvo.set_pose(15)
+		alvo.pose_t = 0.3
+		alvo.vx = atacante.dir * empurrao
+		if lancar > 0:
+			alvo.vy = minf(alvo.vy, -lancar)
+			alvo.pulos = maxi(alvo.pulos, 1)
+		elif no_ar:
+			alvo.vy = minf(alvo.vy, -315.0 + alvo.juggle_n * 26.0)
+			alvo.juggle_n += 1
+		if forte or contra:
+			hitstop(clampf(0.045 + dano / 1600.0, 0.05, 0.11))
+		# efeitos de controle
+		match efeito:
+			"atordoa":
+				alvo.atordoado_t = 0.78
+				flutuante(alvo.position + Vector2(-46, -226 * alvo.escala), "PETRIFICADO!", Color(0.75, 0.95, 1))
+			"lentidao":
+				alvo.controle_t = 2.3
+				flutuante(alvo.position + Vector2(-34, -226 * alvo.escala), "LENTO!", Color(0.7, 0.85, 1))
+			"desarma":
+				alvo.atk_cd = maxf(alvo.atk_cd, 0.85)
+				alvo.mana = maxf(0.0, alvo.mana - 16.0)
+				flutuante(alvo.position + Vector2(-48, -226 * alvo.escala), "DESARMADO!", Color(1, 0.85, 0.5))
+			"levita":
+				alvo.vy = minf(alvo.vy, -540.0)
+				alvo.hurt_t = maxf(alvo.hurt_t, 0.42)
+			"dreno":
+				alvo.mana = maxf(0.0, alvo.mana - 14.0)
+				atacante.mana = minf(100.0, atacante.mana + 10.0)
+		if tipo == "pesado" and alvo.position.y >= CHAO - 1:
+			marca_chao(alvo.position + Vector2(atacante.dir * 40, 0))
+	# mana ao acertar / apanhar
+	atacante.mana = minf(100, atacante.mana + clampf(dano * 0.075, 1.5, 9.0))
+	alvo.mana = minf(100, alvo.mana + clampf(dano * 0.05, 1.0, 7.0))
+	if not defendido:
+		combo[atacante.lado] += 1
+		combo_t[atacante.lado] = 1.45
+		combo_dano[atacante.lado] += dano
 	flutuante(alvo.position + Vector2(-32, -214 * alvo.escala), "-%d" % int(dano),
-		Color(0.7, 0.9, 1) if defendido else Color(1, 0.85, 0.35))
-	shake = maxf(shake, clampf(dano / 5.0, 3.0, 15.0))
+		Color(0.7, 0.9, 1) if defendido else (Color(1, 0.62, 0.3) if contra else Color(1, 0.85, 0.35)))
+	shake = maxf(shake, clampf(dano / 6.0, 2.5, 14.0))
 	atualizar_hud()
 	if alvo.hp <= 0:
 		ko(alvo, atacante)
+	return not defendido
+
+func camera_lenta(dur: float, escala: float) -> void:
+	if estado_luta == "ko":
+		return
+	Engine.time_scale = escala
+	hitstop_t = maxf(hitstop_t, dur)
+
+func marca_chao(pos: Vector2) -> void:
+	var marca := Polygon2D.new()
+	var pts := PackedVector2Array()
+	for i in 18:
+		var a := TAU * i / 18.0
+		pts.append(Vector2(cos(a) * rng.randf_range(46.0, 74.0), sin(a) * 10.0))
+	marca.polygon = pts
+	marca.color = Color(0.05, 0.04, 0.05, 0.5)
+	marca.position = Vector2(pos.x, CHAO + 7)
+	marca.z_index = -4
+	mundo.add_child(marca)
+	fantasmas.append({"no": marca, "vida": 2.6, "vida_max": 2.6, "alfa_max": 0.5})
+
+func rank_combo(hits: int) -> String:
+	if hits >= 12: return "LENDÁRIO"
+	if hits >= 9: return "INSANO"
+	if hits >= 6: return "ÓTIMO"
+	if hits >= 4: return "BOM"
+	return ""
+
+func finalizar_combo(lado: int) -> void:
+	var hits: int = combo[lado]
+	if hits >= 4:
+		var rank := rank_combo(hits)
+		var bonus: int = hits * 2 + int(combo_dano[lado] / 18.0)
+		if lado == 0 and cfg_luta.modo != "treino":
+			bonus_combo_moedas += bonus
+		anunciar("🔥 COMBO %s! %d hits • %d de dano%s" % [rank, hits, int(combo_dano[lado]),
+			" • +%d moedas" % bonus if lado == 0 and cfg_luta.modo != "treino" else ""],
+			Color(1, 0.78, 0.35))
+	combo[lado] = 0
+	combo_dano[lado] = 0.0
+
 
 func hitstop(dur: float) -> void:
 	if estado_luta == "ko":
@@ -2913,6 +3569,13 @@ func poeira_chao(pos: Vector2, qtd: int) -> void:
 func assistencia(lado: int) -> void:
 	if bancos[lado].is_empty() or estado_luta != "luta":
 		return
+	var dono_pre: Lutador = lutadores[lado]
+	var alvo_pre: Lutador = lutadores[1 - lado]
+	var oportuno: bool = dono_pre.hurt_t > 0 or alvo_pre.startup_t > 0 or alvo_pre.carregando \
+		or combo[lado] >= 3 or dono_pre.hp / dono_pre.maxhp < 0.35
+	if not oportuno:
+		assist_t[lado] = 1.4  # espera um momento melhor
+		return
 	var aliado_id: String = bancos[lado][0]
 	var dono: Lutador = lutadores[lado]
 	var alvo: Lutador = lutadores[1 - lado]
@@ -2938,7 +3601,7 @@ func assistencia(lado: int) -> void:
 	falso.escala = 1.0
 	falso.position = fantasma.position + Vector2(0, 102)
 	falso.magia = float(Dados.LUTADORES[aliado_id][4])
-	lancar_projetil(falso, alvo, falso.magia * 0.6, 825.0, 13.0, Dados.LUTADORES[aliado_id][7])
+	lancar_projetil(falso, alvo, falso.magia * 0.52, 845.0, 13.0, Dados.LUTADORES[aliado_id][7], "", false, 1.8, "assist")
 	falso.free()
 	var tw := fantasma.create_tween()
 	tw.tween_interval(0.7)
@@ -3106,7 +3769,7 @@ func fim_da_luta(vencedor_lado: int) -> void:
 	resultado_moedas = 0
 	if venceu:
 		save.vitorias = int(save.vitorias) + 1
-		resultado_moedas = 120 + int(cfg_luta.dificuldade) * 60 + cfg_luta.time.size() * 40
+		resultado_moedas = 120 + int(cfg_luta.dificuldade) * 60 + cfg_luta.time.size() * 40 + bonus_combo_moedas
 		if cfg_luta.modo == "torneio":
 			resultado_moedas += int(cfg_luta.rodada) * 80
 		if cfg_luta.modo == "historia":
@@ -3194,29 +3857,84 @@ func painel_resultado(titulo: String, texto: String, opcoes: Array) -> void:
 # ---------- IA ----------
 func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 	var dif := int(cfg_luta.dificuldade)
-	var ent := {"esq": false, "dir": false, "pulo": false, "atq": false, "pesado": false,
-		"dash": false, "sopro": false, "rajada": false, "carregar": false, "esp1": false,
-		"esp2": false, "ult": false, "defesa": false, "tag": false}
-	if dif < 0:  # treino: boneco parado, regenera
-		l.hp = minf(l.maxhp, l.hp + delta * 14)
+	var ent := {"esq": false, "dir": false, "pulo": false, "baixo": false, "atq": false,
+		"pesado": false, "dash": false, "sopro": false, "rajada": false, "carregar": false,
+		"esp1": false, "esp2": false, "ult": false, "defesa": false, "tag": false,
+		"agarrar": false, "teleporte": false, "teleporte_dir": 0}
+	if dif < 0:  # treino: boneco configurável na pausa
+		l.hp = minf(l.maxhp, l.hp + delta * 16)
+		l.mana = minf(100.0, l.mana + delta * 6.0)
+		match treino_modo:
+			1:  # defende (com parry ocasional)
+				ent.defesa = alvo.startup_t > 0 or alvo.atk_cd > 0.18 or absf(alvo.position.x - l.position.x) < 190.0
+			2:  # ataca de leve (dificuldade Fácil)
+				cfg_luta.dificuldade = 0
+				controlar_ia(l, alvo, delta)
+				cfg_luta.dificuldade = -1
+				return
 		controlar(l, alvo, ent, delta)
 		return
-	l.ai_t -= delta
 	var dist := alvo.position.x - l.position.x
 	var adist := absf(dist)
+	var reacao: float = [0.5, 0.36, 0.24, 0.15][dif]
+	var agressao: float = [0.34, 0.55, 0.76, 0.92][dif]
+	l.ai_t -= delta
+	l.ai_defesa_t = maxf(0.0, l.ai_defesa_t - delta)
+	var pulso := false  # ações de um toque só disparam na decisão (combo emenda)
+	# ---- reações imediatas (defesa/parry/esquiva) ----
+	var projetil_vindo := false
+	for pr in projeteis:
+		if int(pr.lado) != l.lado and is_instance_valid(pr.no):
+			var rel: Vector2 = l.position + Vector2(0, -100) - pr.no.position
+			if rel.length() < 300.0 and pr.vel.dot(rel.normalized()) > 260.0:
+				projetil_vindo = true
+	var ameaca: bool = projetil_vindo or (alvo.startup_t > 0 and adist < 240.0)
+	if ameaca and l.ai_defesa_t <= 0 and rng.randf() < [0.14, 0.32, 0.58, 0.82][dif]:
+		l.ai_defesa_t = rng.randf_range(0.3, 0.55)
+		pulso = true
+		l.ai_acao = "defesa"
+		l.ai_t = maxf(l.ai_t, 0.22)
+		if dif >= 2 and rng.randf() < 0.3 and l.mana >= 12.0:
+			l.ai_acao = "teleporte"
+			ent.teleporte_dir = -signi(int(dist)) if signi(int(dist)) != 0 else 1
+	if l.ai_defesa_t > 0 and l.ai_acao == "defesa":
+		ent.defesa = true
+		controlar(l, alvo, ent, delta)
+		return
+	# ---- decisões ----
 	if l.ai_t <= 0:
-		l.ai_t = [0.55, 0.38, 0.26, 0.17][dif] * rng.randf_range(0.8, 1.3)
-		var agressao: float = [0.35, 0.55, 0.75, 0.92][dif]
-		if l.mana >= 100 and rng.randf() < agressao:
+		pulso = true
+		l.ai_t = reacao * rng.randf_range(0.8, 1.3)
+		if l.mana >= 100 and adist < 760 and alvo.dash_t <= 0 and rng.randf() < agressao:
 			l.ai_acao = "ult"
-		elif adist > 465:
-			l.ai_acao = ["aproximar", "aproximar", "dash", "esp1", "carregar", "rajada"][rng.randi() % 6] if rng.randf() < agressao + 0.25 else "carregar"
-		elif adist > 156:
-			l.ai_acao = ["aproximar", "esp1", "esp2", "dash", "pulo", "rajada", "sopro"][rng.randi() % 7]
+		elif alvo.carregando and adist > 260:
+			# pune quem fica parado carregando mana
+			l.ai_acao = ["esp1", "dash", "esp2"][rng.randi() % 3] if rng.randf() < agressao + 0.2 else "aproximar"
+		elif l.hp / l.maxhp < 0.3 and adist < 220 and rng.randf() < 0.5:
+			l.ai_acao = "recuar"
+		elif adist > 470:
+			if l.mana < 26 and rng.randf() < 0.55:
+				l.ai_acao = "carregar"
+			else:
+				l.ai_acao = ["aproximar", "aproximar", "dash", "esp1", "rajada"][rng.randi() % 5] if rng.randf() < agressao + 0.25 else "carregar"
+		elif adist > 165:
+			l.ai_acao = ["aproximar", "aproximar", "aproximar", "esp1", "dash", "dash", "pulo"][rng.randi() % 7]
+			if alvo.defendendo and rng.randf() < agressao:
+				l.ai_acao = "aproximar"  # chega perto p/ agarrar quem só defende
 		else:
-			l.ai_acao = ["atq", "atq", "pesado", "defesa", "recuar", "sopro"][rng.randi() % 6]
-		if alvo.atk_cd > 0.25 and adist < 228 and rng.randf() < [0.1, 0.3, 0.55, 0.8][dif]:
-			l.ai_acao = "defesa"
+			# perto: cadeia de combo, pesado, agarrão contra defesa, recuo p/ carregar
+			if alvo.defendendo and rng.randf() < [0.15, 0.35, 0.6, 0.85][dif]:
+				l.ai_acao = "agarrar"
+			elif l.ai_combo_n > 0:
+				l.ai_acao = "atq"
+			else:
+				l.ai_acao = ["combo", "combo", "pesado", "atq", "sopro", "recuar"][rng.randi() % 6]
+				if l.ai_acao == "combo":
+					l.ai_combo_n = [2, 4, 5, 5][dif]
+					l.ai_acao = "atq"
+		# cancelamento: conectou combo e tem mana = especial
+		if l.cancel_t > 0 and l.mana >= 28 and rng.randf() < agressao * 0.8:
+			l.ai_acao = "esp1"
 	match l.ai_acao:
 		"aproximar":
 			ent.esq = dist < 0
@@ -3224,22 +3942,32 @@ func controlar_ia(l: Lutador, alvo: Lutador, delta: float) -> void:
 		"recuar":
 			ent.esq = dist > 0
 			ent.dir = dist < 0
-			ent.carregar = adist > 355
+			ent.carregar = adist > 380
 		"carregar": ent.carregar = true
 		"defesa": ent.defesa = true
 		"pulo":
 			ent.pulo = true
 			ent.esq = dist < 0
 			ent.dir = dist > 0
-		"atq": ent.atq = true
-		"pesado": ent.pesado = true
-		"dash": ent.dash = true
-		"sopro": ent.sopro = true
+		"atq":
+			ent.atq = pulso
+			if pulso and l.ai_combo_n > 0:
+				l.ai_combo_n -= 1
+				l.ai_t = minf(l.ai_t, 0.24)  # emenda o próximo golpe da cadeia
+		"pesado": ent.pesado = pulso
+		"agarrar": ent.agarrar = pulso
+		"teleporte":
+			ent.teleporte = pulso
+			if int(ent.teleporte_dir) == 0:
+				ent.teleporte_dir = -signi(int(dist)) if signi(int(dist)) != 0 else 1
+		"dash": ent.dash = pulso
+		"sopro": ent.sopro = pulso
 		"rajada": ent.rajada = l.mana > 18.0
-		"esp1": ent.esp1 = true
-		"esp2": ent.esp2 = true
-		"ult": ent.ult = true
+		"esp1": ent.esp1 = pulso
+		"esp2": ent.esp2 = pulso
+		"ult": ent.ult = pulso
 	controlar(l, alvo, ent, delta)
+
 
 # ---------- painel do desenvolvedor (só Jadsom) ----------
 func abrir_login_dev() -> void:

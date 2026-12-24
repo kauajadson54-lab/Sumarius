@@ -1,4 +1,4 @@
-# Sumarius 2D — Lendas de Hogwarts (v3.4)
+# Sumarius 2D — Lendas de Hogwarts (v3.5)
 
 Jogo de **luta 2D** estilo *Z Legends* com personagens de Harry Potter batalháveis,
 feito em Godot 4.3 (OpenGL Compatibility) para Android.
@@ -8,6 +8,44 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
 > cenários) e todos os sons são **originais, gerados por código** — nenhum
 > sprite, áudio ou texto oficial foi copiado. As falas da história e as frases
 > de entrada/vitória foram escritas para este projeto.
+
+## Novidades da v3.5 — combate refeito
+
+- **Responsividade**: buffer de inputs (apertar um pouco antes guarda o
+  comando), cancelamentos (combo conectado cancela em especial/dash/
+  teleporte), startup/recuperação mais rápidos, virar de lado instantâneo,
+  dash com i-frames curtos e dash aéreo, pulo duplo com controle aéreo,
+  queda rápida (🛡/⬇ no ar) e perseguição (dash de longe ataca ao chegar).
+- **Combos de verdade**: cadeia de 5 golpes leves com finalizador que lança,
+  pesado que quebra a defesa parcialmente, ataque aéreo (descendo vira
+  spike), levantar atacando (👊 caído), juggle com dano decrescente,
+  wall bounce nas bordas, contador com dano total e ranking de combo
+  (BOM/ÓTIMO/INSANO/LENDÁRIO) com bônus de moedas.
+- **Defesa e contra-ataque**: chip damage pequeno e empurrão ao defender,
+  **defesa perfeita** (🛡 no instante do golpe: sem dano, câmera lenta e
+  janela de contra-ataque), contra-ataque ao acertar durante o startup ou
+  a carga de mana do oponente, **agarrão** (🛡+👊, ignora defesa) e
+  **teleporte/Aparição** (direção+🛡, 12 de mana, i-frames).
+- **Magia melhor**: projéteis com velocidade/trajetória próprias (reto,
+  seno, arco, perseguidor leve), **feitiços opostos se anulam** no meio,
+  ultimate atravessa especial perdendo força e **ult × ult vira duelo de
+  feixes** (aperte 👊 para empurrar). Especiais com funções distintas:
+  dano, controle (atordoa/lentidão/desarma/levita/drena), cura, buff de
+  poder e rajada múltipla. Ultimate tem mira no ponto atual — dá para
+  esquivar com dash/pulo/teleporte durante a cutscene. Mana ganha ao
+  acertar, apanhar e defender; carregar é rápido, mas vulnerável.
+- **Impacto**: hitstop proporcional, flash no atingido, números de dano
+  legíveis, câmera suave que aproxima e segue a ação, câmera lenta no
+  K.O./defesa perfeita/contra-ataque, poeira e marcas de impacto no chão.
+- **IA mais inteligente e justa**: defende com parry, esquiva/teleporta de
+  projéteis, emenda combos e cancela em especial, pune quem carrega mana
+  parado, agarra quem só defende, recua para carregar e usa ultimate com
+  critério; dano da IA calibrado por dificuldade (Fácil acessível,
+  Lendário desafiador sem trapaça). Assistência do aliado só em momento
+  oportuno. Equilíbrio dos 25 lutadores revisado.
+- **Treino melhor**: pausa ⏸ mostra a lista completa de comandos/combos,
+  boneco configurável (parado/defende/ataca), dano do combo no HUD e
+  contador de FPS opcional na pausa.
 
 ## Novidades da v3.4
 
@@ -103,17 +141,17 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
 
 ## Controles
 
-Celular (touch), layout estilo Z Legends 3:
-- Esquerda: setas **◀ ▶** embaixo, **⬆ PULO** acima entre elas,
-  **💨 SOPRO** (empurrão) e **🎯 DASH** (perseguição) acima do direcional.
-- Direita: **👊 ATQ** grande no canto inferior, **✨ LEVE** (especial 1),
-  **💥 PESADO**, **🔥 RAJADA** (segurar), **Z HAB.** (especial 2),
-  **Z⚡ ULT** (mana cheia), **🛡️ DEFESA** (segurar), **🔋 CARREGAR** (segurar)
-  e **🔄 TROCAR** (tag, nos modos de equipe). **⏸** no topo pausa a luta.
+Celular (touch), HUD limpo estilo Z Legends:
+- Esquerda: **◀ ▶** mover (2 toques = dash/perseguição), **⬆** pulo duplo.
+- Direita: **👊** combo ×5 (segurar ou ⬆+👊 = sopro), **💥** pesado,
+  **Z** especial 1 (segurar = rajada, ⬆+Z = especial 2), **Z⚡** ultimate,
+  **🛡️** defesa (no instante certo = defesa perfeita; no ar = queda rápida),
+  **🔋** carregar mana. **🛡+👊** = agarrão, **direção+🛡** = teleporte,
+  tocar no ícone do banco = trocar de personagem, **⏸** pausa com comandos.
 
-PC (teste): setas/WASD movem e pulam, J/Z ataque, K/X pesado, L/C dash,
+PC (teste): setas/WASD movem e pulam, J ataque, K/X pesado, L/C dash,
 F/G sopro, R/H rajada (segurar), U/V carregar, I/B especial 1, O/N especial 2,
-P/M ultimate, S/Shift defesa, T trocar.
+P/M ultimate, S/Shift defesa, E/Q agarrão, direção+S teleporte, T trocar.
 
 ## Estrutura
 
@@ -138,7 +176,7 @@ Depois abra o projeto no Godot para importar.
 
 Godot 4.3 → Project → Export → Android (preset em `export_presets.cfg`,
 coberto pelo `.gitignore`): package `com.jadsom.sumarius`, arm64-v8a,
-versão **3.4 (code 8)**. Para teste, exporte APK debug assinado com sua
+versão **3.5 (code 9)**. Para teste, exporte APK debug assinado com sua
 keystore de debug; nunca commite keystores.
 
 ## Novidades da v3.2
