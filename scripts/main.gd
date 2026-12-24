@@ -978,23 +978,23 @@ func _montar_painel_admin() -> void:
 	))
 	caixa_admin_funcoes.add_child(_botao("Velocidade x2 / normal", func() -> void:
 		velocidade_base = 18.0 if velocidade_base < 12.0 else 9.0
-	}))
+	))
 	caixa_admin_funcoes.add_child(_botao("Mana infinita / Modo deus", func() -> void:
 		mana_infinita = not mana_infinita
 		modo_deus = mana_infinita
 		_anunciar("Mana infinita e modo deus: " + str(mana_infinita))
-	}))
+	))
 	caixa_admin_funcoes.add_child(_botao("Dia / Noite", func() -> void:
 		var noite := sol.light_energy > 0.5
 		sol.light_energy = 0.25 if noite else 1.25
 		sol.rotation_degrees = Vector3(-18, -35, 0) if noite else Vector3(-52, -35, 0)
-	}))
+	))
 	for zona in zonas:
 		var z: Dictionary = zona
 		caixa_admin_funcoes.add_child(_botao("Teleportar: " + String(z["nome"]), func() -> void:
 			jogador.global_position = (z["centro"] as Vector3) + Vector3(0, 2, 34)
 			painel_admin.visible = false
-		)))
+		))
 	caixa_admin_funcoes.add_child(_botao("Anúncio global", func() -> void:
 		_anunciar("⚡ Anúncio do desenvolvedor para todos os bruxos!")
 		if multiplayer.multiplayer_peer != null:
@@ -1005,7 +1005,7 @@ func _montar_painel_admin() -> void:
 		if multiplayer.multiplayer_peer != null:
 			rpc("_receber_cura_admin")
 		_atualizar_barras()
-	}))
+	))
 	caixa.add_child(_botao("Fechar", func() -> void: painel_admin.visible = false))
 
 func _anunciar(texto: String) -> void:
