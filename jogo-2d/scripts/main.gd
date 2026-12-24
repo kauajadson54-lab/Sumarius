@@ -1,7 +1,9 @@
 extends Node2D
-## Sumarius 2D v3.3 — luta estilo Z Legends 3 com personagens de Harry Potter.
-## v3.3: tela cheia adaptativa (aspect expand + largura dinâmica), botão ADMIN
-## visível no menu, lutadores menores/arena mais larga e VFX anime reforçados.
+## Sumarius 2D v3.4 — luta estilo Z Legends com personagens de Harry Potter.
+## v3.4: menus/botões/HUD refinados no estilo arcade da série Z Legends
+## (placas com degradê e brilho, ícones desenhados, fundo vivo, transições),
+## gráficos com acabamento mais vibrante; mantém tela cheia, ADMIN visível,
+## lutadores menores, vozes pt-BR e torneio multiplayer.
 ## Jogo de fã, não comercial e não oficial. Arte e sons originais por código.
 ## Spritesheet novo: 19 frames de 192x256 (0 idle, 1 idle2, 2-5 andar, 6 pulo,
 ## 7 dash, 8/9/10 combo, 11 pesado, 12 cast, 13 ultimate, 14 defesa, 15 hurt,
@@ -23,6 +25,7 @@ var altura_tela := 720.0
 var desloc_x := 0.0           # (largura_tela - W) / 2: centraliza design e mundo
 var fundo_menu_tex: TextureRect
 var fundo_menu_veu: ColorRect
+var ultimo_fundo := ""  # p/ transição só quando a tela muda de cenário
 var mundo: Node2D
 var tex_cache := {}
 var musica_player: AudioStreamPlayer
@@ -152,10 +155,22 @@ class BarraChanfrada:
 				# brilho superior
 				draw_colored_polygon(_poly(fx2, fx2 + fw2, iy, iy + ih * 0.38, incl * 0.8),
 					Color(1, 1, 1, 0.28))
+		# divisões de segmento (leitura arcade) + brilho superior
+		for i in range(1, 10):
+			var tx := ix + iw * i / 10.0
+			draw_line(Vector2(tx + incl * 0.4, iy + 1), Vector2(tx, iy + ih - 1),
+				Color(0.03, 0.02, 0.08, 0.55), 2.0)
+		draw_colored_polygon(_poly(ix, ix + iw, iy, iy + ih * 0.34, incl * 0.8),
+			Color(1, 1, 1, 0.16))
 		# contorno dourado
 		var contorno := _poly(2, w + 2, 0, h, incl)
 		contorno.append(contorno[0])
-		draw_polyline(contorno, Color(0.95, 0.78, 0.38, 0.95), 2.5)
+		draw_polyline(contorno, Color(0.98, 0.82, 0.42, 0.98), 3.0)
+		# gema na ponta externa da barra
+		var gx := 8.0 if not invertida else w - 4.0
+		draw_colored_polygon(PackedVector2Array([Vector2(gx, h * 0.5),
+			Vector2(gx + 7, 3), Vector2(gx + 14, h * 0.5), Vector2(gx + 7, h - 3)]),
+			cor.lightened(0.35))
 
 class Lutador:
 	extends Node2D
@@ -394,10 +409,23 @@ func linhas_velocidade(pos: Vector2, dir: int, cor: Color) -> void:
 		mundo.add_child(linha)
 		fantasmas.append({"no": linha, "vida": 0.22, "vida_max": 0.22, "alfa_max": 0.8})
 
-## Explosão estilo anime: clarão + detritos pixel quadrados com gravidade
+## Explosão estilo anime: clarao + detritos pixel quadrados com gravidade
 ## + fumaça que cresce e some. Usada em impactos fortes, ultimate e K.O.
 func explosao_pixel(pos: Vector2, cor: Color, forca := 1.0) -> void:
-	for i in int(16 * forca):
+	var clarao := Polygon2D.new()
+	var cpts := PackedVector2Array()
+	for k in 16:
+		var a := TAU * k / 16.0
+		var r := (58.0 if k % 2 == 0 else 26.0) * forca
+		cpts.append(Vector2(cos(a), sin(a)) * r)
+	clarao.polygon = cpts
+	clarao.color = Color(1, 0.96, 0.82, 0.95)
+	clarao.position = pos
+	clarao.z_index = 24
+	mundo.add_child(clarao)
+	clarao.set_meta("cresce", 2.2)
+	fantasmas.append({"no": clarao, "vida": 0.28, "vida_max": 0.28, "alfa_max": 0.95})
+	for i in int(20 * forca):
 		var tam := rng.randf_range(5.0, 13.0) * forca
 		var detrito := Polygon2D.new()
 		detrito.polygon = PackedVector2Array([Vector2(-tam, -tam), Vector2(tam, -tam),
@@ -488,15 +516,101 @@ func rotulo(texto: String, tamanho: int, cor: Color, pos: Vector2, pai: Node = n
 	(pai if pai else conteudo_ui).add_child(l)
 	return l
 
-func estilo_caixa(cor: Color, raio := 16, borda := Color(0.92, 0.76, 0.36), largura_borda := 3) -> StyleBoxFlat:
+## v3.4: placas de botão/painel com degradê, gloss e borda brilhante
+## (assets/ui gerados por tools/gerar_ui_graficos_v34.py, arte original).
+func nome_placa(cor: Color) -> String:
+	var mx := maxf(cor.r, maxf(cor.g, cor.b))
+	var mn := minf(cor.r, minf(cor.g, cor.b))
+	if mx - mn < 0.08:
+		return "cinza"
+	if cor.r > 0.45 and cor.g > 0.3 and cor.b < 0.3:
+		return "dourado"
+	if cor.r >= cor.g and cor.r >= cor.b:
+		return "vermelho"
+	if cor.g >= cor.r and cor.g >= cor.b:
+		return "teal" if cor.b > cor.r + 0.08 else "verde"
+	return "roxo" if cor.r > 0.22 else "azul"
+
+func placa_textura(cor: Color, painel_escuro := false) -> StyleBox:
+	var nome := "painel" if painel_escuro else "botao_" + nome_placa(cor)
+	var t := tex_se_existir("res://assets/ui/" + nome + ".png")
+	if t == null:
+		return null
+	var e := StyleBoxTexture.new()
+	e.texture = t
+	var m := 34.0 if painel_escuro else 30.0
+	e.texture_margin_left = m
+	e.texture_margin_right = m
+	e.texture_margin_top = m
+	e.texture_margin_bottom = m
+	e.content_margin_left = 14
+	e.content_margin_right = 14
+	e.content_margin_top = 4
+	e.content_margin_bottom = 4
+	e.modulate_color = Color(1, 1, 1, cor.a)
+	return e
+
+func icone_para_texto(texto: String) -> String:
+	if "🔒" in texto:
+		return "cadeado"
+	if "◀" in texto:
+		return "seta_esq"
+	if "▶" in texto:
+		return "seta_dir"
+	var t := texto.to_upper()
+	if "MULTIPLAYER" in t or "CRIAR SALA" in t or "LOBBY" in t:
+		return "globo"
+	if "ADMIN" in t or "DESENVOLVEDOR" in t:
+		return "chave_inglesa"
+	if "HISTÓRIA" in t or "CAPÍTULO" in t or "CAPITULO" in t:
+		return "livro"
+	if "SOBREVIV" in t or "REVANCHE" in t:
+		return "infinito"
+	if "TORNEIO" in t or "CAMPE" in t or "VITÓRIA" in t:
+		return "trofeu"
+	if "TREINO" in t:
+		return "alvo"
+	if "LOJA" in t:
+		return "loja"
+	if "COMPRAR" in t or "MOEDA" in t:
+		return "moeda"
+	if "CONFIG" in t or "DIFICULDADE" in t:
+		return "engrenagem"
+	if "BATALHA" in t or "LUTAR" in t or "SELEÇÃO" in t or "USAR" in t:
+		return "espadas"
+	if "MENU" in t or "VOLTAR" in t or "SAIR" in t:
+		return "voltar"
+	if "PAUSA" in t:
+		return "pausa"
+	if "CONTINUAR" in t or "PRÓXIM" in t or "ENTRAR" in t or "PULAR" in t:
+		return "seta_dir"
+	if "ULTIMATE" in t:
+		return "raio"
+	return ""
+
+func texto_sem_emoji(texto: String) -> String:
+	var t := texto
+	for e in ["⚔️", "⚔", "📖", "♾️", "♾", "🏆", "🎯", "🛒", "⚙️", "⚙", "🌐", "🛠️", "🛠",
+			"⬅", "▶", "◀", "⏩", "🔁", "🎚", "🔒", "🪙", "👑", "💀", "⏸", "🏠", "➡", "✨", "🔮", "⚡"]:
+		t = t.replace(e, "")
+	return t.strip_edges()
+
+func estilo_caixa(cor: Color, raio := 16, borda := Color(0.92, 0.76, 0.36), largura_borda := 3) -> StyleBox:
+	# placas com degradê/brilho p/ botões e painéis; flat p/ detalhes pequenos
+	if cor.a > 0.75 and raio >= 11 and largura_borda > 0 and maxf(cor.r, maxf(cor.g, cor.b)) < 0.88:
+		var painel_escuro := raio >= 18 and cor.r < 0.16 and cor.g < 0.16 and cor.b < 0.32
+		var placa := placa_textura(cor, painel_escuro)
+		if placa:
+			return placa
 	var e := StyleBoxFlat.new()
 	e.bg_color = cor
 	e.border_color = borda
 	e.set_border_width_all(largura_borda)
 	e.set_corner_radius_all(raio)
-	e.shadow_color = Color(0, 0, 0, 0.45)
-	e.shadow_size = 6
+	e.shadow_color = Color(0, 0, 0, 0.5)
+	e.shadow_size = 7
 	e.shadow_offset = Vector2(0, 3)
+	e.anti_aliasing = true
 	# margens enxutas: o tamanho mínimo não estoura o retângulo do botão
 	e.content_margin_left = 8
 	e.content_margin_right = 8
@@ -506,18 +620,48 @@ func estilo_caixa(cor: Color, raio := 16, borda := Color(0.92, 0.76, 0.36), larg
 
 func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0.36, 0.95), fonte := 26, pai: Node = null) -> Button:
 	var b := Button.new()
-	b.text = texto
+	var limpo := texto_sem_emoji(texto)
+	b.text = limpo.to_upper() if fonte >= 19 else limpo
+	var icone := icone_para_texto(texto)
+	if icone != "" and ret.size.y >= 40:
+		var ti := tex_se_existir("res://assets/ui/icone_" + icone + ".png")
+		if ti:
+			b.icon = ti
+			b.expand_icon = true
+			b.add_theme_constant_override("icon_max_width", int(minf(ret.size.y * 0.66, 46.0)))
+			b.add_theme_constant_override("h_separation", 10)
 	b.position = ret.position
 	b.size = ret.size
 	b.pivot_offset = ret.size / 2.0
 	b.clip_text = true
+	var largura_texto := float(b.text.length()) * fonte * 0.66 + (96.0 if b.icon else 36.0)
+	while fonte > 14 and largura_texto > ret.size.x:
+		fonte -= 1
+		largura_texto = float(b.text.length()) * fonte * 0.66 + (96.0 if b.icon else 36.0)
 	b.add_theme_font_size_override("font_size", fonte)
 	b.add_theme_color_override("font_color", Color(1, 0.96, 0.88))
 	b.add_theme_color_override("font_hover_color", Color.WHITE)
 	b.add_theme_color_override("font_pressed_color", Color(1, 0.9, 0.6))
+	b.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.09, 0.95))
+	b.add_theme_constant_override("outline_size", maxi(3, fonte / 7))
+	b.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+	b.add_theme_constant_override("shadow_offset_x", 2)
+	b.add_theme_constant_override("shadow_offset_y", 2)
 	b.add_theme_stylebox_override("normal", estilo_caixa(cor))
 	b.add_theme_stylebox_override("hover", estilo_caixa(cor.lightened(0.22)))
 	b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.38), 16, Color(1, 0.9, 0.5), 4))
+	var t_press := tex_se_existir("res://assets/ui/botao_" + nome_placa(cor) + "_pressionado.png")
+	if t_press and cor.a > 0.75:
+		var sp := StyleBoxTexture.new()
+		sp.texture = t_press
+		sp.texture_margin_left = 30
+		sp.texture_margin_right = 30
+		sp.texture_margin_top = 30
+		sp.texture_margin_bottom = 30
+		sp.content_margin_left = 14
+		sp.content_margin_right = 14
+		sp.modulate_color = Color(1.18, 1.12, 1.0, cor.a)
+		b.add_theme_stylebox_override("pressed", sp)
 	b.add_theme_stylebox_override("focus", estilo_caixa(Color(0, 0, 0, 0), 16, Color(1, 0.9, 0.5, 0.7), 2))
 	b.mouse_entered.connect(func() -> void:
 		if is_instance_valid(b):
@@ -525,6 +669,12 @@ func botao(texto: String, ret: Rect2, acao: Callable, cor := Color(0.16, 0.12, 0
 	b.mouse_exited.connect(func() -> void:
 		if is_instance_valid(b):
 			b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.12))
+	b.button_down.connect(func() -> void:
+		if is_instance_valid(b):
+			b.create_tween().tween_property(b, "scale", Vector2.ONE * 0.955, 0.06))
+	b.button_up.connect(func() -> void:
+		if is_instance_valid(b):
+			b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.1))
 	b.pressed.connect(func() -> void:
 		tocar("clique", 0.7)
 		acao.call())
@@ -536,8 +686,50 @@ func painel(ret: Rect2, cor := Color(0.08, 0.06, 0.2, 0.9), pai: Node = null) ->
 	p.position = ret.position
 	p.size = ret.size
 	p.add_theme_stylebox_override("panel", estilo_caixa(cor, 20, Color(0.92, 0.76, 0.36, 0.9), 3))
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	(pai if pai else conteudo_ui).add_child(p)
+	# brilho de vidro no topo do painel (estilo arcade)
+	var gloss := ColorRect.new()
+	gloss.position = Vector2(10, 6)
+	gloss.size = Vector2(maxf(0.0, ret.size.x - 20), minf(26.0, ret.size.y * 0.16))
+	gloss.color = Color(1, 1, 1, 0.07)
+	gloss.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(gloss)
 	return p
+
+## Brilho radial suave (aura atrás de personagens/logo).
+func brilho_ui(pos: Vector2, tam: float, cor: Color, pai: Node = null) -> TextureRect:
+	var tr := TextureRect.new()
+	var t := tex_se_existir("res://assets/ui/brilho.png")
+	if t:
+		tr.texture = t
+	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.position = pos
+	tr.size = Vector2(tam, tam)
+	tr.modulate = cor
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	(pai if pai else conteudo_ui).add_child(tr)
+	var tw := tr.create_tween().set_loops()
+	tw.tween_property(tr, "modulate:a", cor.a * 0.55, 1.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_property(tr, "modulate:a", cor.a, 1.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	return tr
+
+## Faixa de título arcade: placa + texto com contorno.
+func titulo_tela(texto: String, ret: Rect2, fonte := 40) -> void:
+	var faixa := painel(ret, Color(0.1, 0.07, 0.26, 0.88))
+	var t_faixa := tex_se_existir("res://assets/ui/faixa_titulo.png")
+	if t_faixa:
+		var sf := StyleBoxTexture.new()
+		sf.texture = t_faixa
+		sf.texture_margin_left = 90
+		sf.texture_margin_right = 90
+		sf.texture_margin_top = 24
+		sf.texture_margin_bottom = 24
+		faixa.add_theme_stylebox_override("panel", sf)
+	var l := rotulo(texto_sem_emoji(texto).to_upper(), fonte, Color(1, 0.87, 0.42),
+		ret.position + Vector2(0, (ret.size.y - fonte * 1.35) / 2.0), null, ret.size.x)
+	l.size = Vector2(ret.size.x, fonte * 1.4)
 
 func fundo_tela(cenario: String, escurecer := 0.25) -> void:
 	# fundo cobre a tela REAL inteira (sem bordas pretas em 19.5:9/20:9)
@@ -559,7 +751,41 @@ func fundo_tela(cenario: String, escurecer := 0.25) -> void:
 	veu.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	raiz_ui.add_child(veu)
 	fundo_menu_veu = veu
+	# faixas diagonais translúcidas + faíscas flutuantes (fundo vivo)
+	for i in 3:
+		var faixa := Polygon2D.new()
+		var fx := largura_tela * (0.12 + i * 0.34)
+		faixa.polygon = PackedVector2Array([Vector2(fx, altura_tela), Vector2(fx + 150, altura_tela),
+			Vector2(fx + 430, 0), Vector2(fx + 280, 0)])
+		faixa.color = Color(0.65, 0.5, 1.0, 0.05)
+		raiz_ui.add_child(faixa)
+	var rng_f := RandomNumberGenerator.new()
+	rng_f.seed = 4242
+	for i in 22:
+		var f := Label.new()
+		f.text = "✦"
+		f.add_theme_font_size_override("font_size", rng_f.randi_range(13, 30))
+		f.add_theme_color_override("font_color",
+			Color(1, 0.88, 0.5, rng_f.randf_range(0.25, 0.75)))
+		f.position = Vector2(rng_f.randf() * largura_tela, rng_f.randf() * altura_tela * 0.85)
+		f.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		raiz_ui.add_child(f)
+		var tw := f.create_tween().set_loops()
+		var dy := rng_f.randf_range(14.0, 34.0)
+		tw.tween_property(f, "position:y", f.position.y - dy, rng_f.randf_range(1.6, 3.0)).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		tw.tween_property(f, "position:y", f.position.y, rng_f.randf_range(1.6, 3.0)).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	trazer_conteudo_pra_frente()
+	# transição rápida ao trocar de tela (não repete em rebuild da mesma tela)
+	if ultimo_fundo != "" and ultimo_fundo != cenario:
+		var fade := ColorRect.new()
+		fade.position = Vector2.ZERO
+		fade.size = Vector2(largura_tela, altura_tela)
+		fade.color = Color(0.02, 0.01, 0.07, 0.88)
+		fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		raiz_ui.add_child(fade)
+		fade.create_tween().tween_property(fade, "color:a", 0.0, 0.34)
+		fade.create_tween().tween_callback(fade.queue_free).set_delay(0.38)
+	ultimo_fundo = cenario
 
 func retrato(id: String, pos: Vector2, tam: float, pai: Node = null) -> TextureRect:
 	var tr := TextureRect.new()
@@ -585,7 +811,20 @@ func retrato_emoldurado(id: String, pos: Vector2, tam: float, cor_borda := Color
 	moldura.add_theme_stylebox_override("panel", estilo_caixa(Color(0.05, 0.04, 0.12, 0.95), 12, cor_borda, 3))
 	moldura.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	caixa.add_child(moldura)
+	var interna := Panel.new()
+	interna.position = Vector2(-1, -1)
+	interna.size = Vector2(tam + 2, tam + 2)
+	interna.add_theme_stylebox_override("panel",
+		estilo_caixa(Color(0, 0, 0, 0), 10, Color(1, 1, 1, 0.55), 1))
+	interna.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	caixa.add_child(interna)
 	var tr := retrato(id, Vector2.ZERO, tam, caixa)
+	var brilho := ColorRect.new()
+	brilho.position = Vector2(3, 3)
+	brilho.size = Vector2(tam - 6, tam * 0.3)
+	brilho.color = Color(1, 1, 1, 0.1)
+	brilho.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	caixa.add_child(brilho)
 	caixa.set_meta("retrato", tr)
 	return caixa
 
@@ -638,13 +877,26 @@ func barra_stat(pos: Vector2, rot: String, frac: float, cor: Color, largura := 2
 	frente.size = Vector2(maxf(6.0, (largura - 4.0) * clampf(frac, 0.0, 1.0)), 16)
 	frente.add_theme_stylebox_override("panel", estilo_caixa(cor, 7, Color(0, 0, 0, 0), 0))
 	conteudo_ui.add_child(frente)
+	var gloss_b := ColorRect.new()
+	gloss_b.position = Vector2(114, 5)
+	gloss_b.size = Vector2(frente.size.x, 6)
+	gloss_b.color = Color(1, 1, 1, 0.35)
+	gloss_b.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	conteudo_ui.add_child(gloss_b)
+	for i in range(1, 10):
+		var tick := ColorRect.new()
+		tick.position = pos + Vector2(112 + largura * i / 10.0, 3)
+		tick.size = Vector2(2, 18)
+		tick.color = Color(0.03, 0.02, 0.08, 0.6)
+		tick.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		conteudo_ui.add_child(tick)
 
 func stats_personagem(id: String, pos: Vector2, largura := 250.0) -> void:
 	var d: Array = Dados.LUTADORES[id]
-	barra_stat(pos, "⚔ Poder", float(d[3]) / 80.0, Color(0.95, 0.45, 0.3), largura)
-	barra_stat(pos + Vector2(0, 36), "❤ Vida", float(d[1]) / 850.0, Color(0.4, 0.9, 0.45), largura)
-	barra_stat(pos + Vector2(0, 72), "✨ Magia", float(d[4]) / 100.0, Color(0.45, 0.65, 1.0), largura)
-	barra_stat(pos + Vector2(0, 108), "💨 Veloc.", (float(d[2]) - 230.0) / 200.0, Color(0.95, 0.85, 0.35), largura)
+	barra_stat(pos, "PODER", float(d[3]) / 80.0, Color(0.95, 0.45, 0.3), largura)
+	barra_stat(pos + Vector2(0, 36), "VIDA", float(d[1]) / 850.0, Color(0.4, 0.9, 0.45), largura)
+	barra_stat(pos + Vector2(0, 72), "MAGIA", float(d[4]) / 100.0, Color(0.45, 0.65, 1.0), largura)
+	barra_stat(pos + Vector2(0, 108), "VELOC.", (float(d[2]) - 230.0) / 200.0, Color(0.95, 0.85, 0.35), largura)
 
 func feiticos_texto(id: String) -> String:
 	var d: Array = Dados.LUTADORES[id]
@@ -655,13 +907,19 @@ func mostrar_menu() -> void:
 	limpar()
 	tela = "menu"
 	tocar_musica("musica_menu")
-	fundo_tela("lago", 0.12)
+	fundo_tela("lago", 0.1)
+	# auras atrás dos personagens + painel central dos botões
+	brilho_ui(Vector2(-70, 250), 520, Color(0.45, 0.75, 1, 0.5))
+	brilho_ui(Vector2(830, 250), 520, Color(0.75, 0.4, 1, 0.5))
+	painel(Rect2(392, 218, 496, 478), Color(0.05, 0.04, 0.16, 0.62))
 	# personagens grandes em idle dos dois lados
 	sprite_ui("harry", Vector2(28, 300), 380)
 	sprite_ui("hermione", Vector2(215, 420), 260)
 	sprite_ui("voldemort", Vector2(968, 300), 380, true)
 	sprite_ui("dumbledore", Vector2(812, 420), 260, true)
 	# logo animado (pulso + brilho + sombra roxa deslocada, cores vivas)
+	var logo_fundo := rotulo("SUMARIUS 2D", 92, Color(0.16, 0.05, 0.34, 0.95), Vector2(190, 36), null, 900)
+	logo_fundo.size = Vector2(900, 115)
 	var logo_sombra := rotulo("⚡ SUMARIUS 2D ⚡", 86, Color(0.55, 0.2, 0.85, 0.85), Vector2(195, 32), null, 900)
 	logo_sombra.size = Vector2(900, 110)
 	var logo := rotulo("⚡ SUMARIUS 2D ⚡", 86, Color(1, 0.85, 0.4), Vector2(190, 26), null, 900)
@@ -672,12 +930,35 @@ func mostrar_menu() -> void:
 	tw.parallel().tween_property(logo, "modulate", Color(1.18, 1.1, 0.85), 0.9)
 	tw.tween_property(logo, "scale", Vector2.ONE, 0.9).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.parallel().tween_property(logo, "modulate", Color.WHITE, 0.9)
-	rotulo("✨ Lendas de Hogwarts — duelos de bruxos ✨", 30, Color(1, 0.92, 0.6), Vector2(290, 138), null, 700)
-	painel(Rect2(420, 180, 440, 46), Color(0.06, 0.05, 0.16, 0.85))
-	rotulo("🪙 %d moedas   •   🏆 %d vitórias" % [int(save.moedas), int(save.vitorias)], 25, Color(1, 0.9, 0.55), Vector2(420, 188), null, 440)
-	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(415, 232, 450, 78), func() -> void:
+	rotulo("✦ LENDAS DE HOGWARTS — DUELOS DE BRUXOS ✦", 27, Color(1, 0.92, 0.6), Vector2(240, 140), null, 800)
+	painel(Rect2(430, 176, 420, 44), Color(0.06, 0.05, 0.16, 0.88))
+	var ic_moeda := tex_se_existir("res://assets/ui/icone_moeda.png")
+	if ic_moeda:
+		var tr_m := TextureRect.new()
+		tr_m.texture = ic_moeda
+		tr_m.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr_m.stretch_mode = TextureRect.STRETCH_SCALE
+		tr_m.position = Vector2(452, 182)
+		tr_m.size = Vector2(32, 32)
+		tr_m.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		conteudo_ui.add_child(tr_m)
+	var ic_trofeu := tex_se_existir("res://assets/ui/icone_trofeu.png")
+	if ic_trofeu:
+		var tr_t := TextureRect.new()
+		tr_t.texture = ic_trofeu
+		tr_t.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr_t.stretch_mode = TextureRect.STRETCH_SCALE
+		tr_t.position = Vector2(648, 182)
+		tr_t.size = Vector2(32, 32)
+		tr_t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		conteudo_ui.add_child(tr_t)
+	var rot_moedas := rotulo("%d MOEDAS" % int(save.moedas), 23, Color(1, 0.9, 0.55), Vector2(492, 184))
+	rot_moedas.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	var rot_vit := rotulo("%d VITÓRIAS" % int(save.vitorias), 23, Color(1, 0.9, 0.55), Vector2(688, 184))
+	rot_vit.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(412, 230, 456, 80), func() -> void:
 		modo_sel = "livre"
-		mostrar_selecao(), Color(0.62, 0.16, 0.14, 0.97), 36)
+		mostrar_selecao(), Color(0.78, 0.16, 0.12, 0.98), 36)
 	var tw2 := batalha.create_tween().set_loops()
 	tw2.tween_property(batalha, "scale", Vector2.ONE * 1.03, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw2.tween_property(batalha, "scale", Vector2.ONE, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
@@ -686,11 +967,14 @@ func mostrar_menu() -> void:
 		["🏆 TORNEIO", "torneio"], ["🎯 TREINO", "treino"],
 		["🛒 LOJA", "loja"], ["⚙️ CONFIGURAÇÕES", "config"],
 	]
+	var cores_modos := [Color(0.2, 0.34, 0.78, 0.97), Color(0.5, 0.2, 0.72, 0.97),
+		Color(0.78, 0.52, 0.08, 0.97), Color(0.14, 0.52, 0.3, 0.97),
+		Color(0.72, 0.44, 0.1, 0.97), Color(0.3, 0.32, 0.42, 0.97)]
 	for i in modos.size():
 		var m: Array = modos[i]
 		var col := i % 2
 		var lin := i / 2
-		botao(m[0], Rect2(415 + col * 232, 324 + lin * 78, 218, 64), func() -> void:
+		botao(m[0], Rect2(412 + col * 234, 322 + lin * 76, 222, 64), func() -> void:
 			modo_sel = m[1]
 			if m[1] == "loja":
 				mostrar_loja()
@@ -699,22 +983,16 @@ func mostrar_menu() -> void:
 			elif m[1] == "historia":
 				mostrar_historia()
 			else:
-				mostrar_selecao(), Color(0.16, 0.12, 0.38, 0.95), 20 if m[0].length() > 15 else 23)
-	botao("🌐 TORNEIO MULTIPLAYER", Rect2(415, 560, 450, 50), func() -> void: mostrar_mp(), Color(0.12, 0.4, 0.42, 0.97), 24)
+				mostrar_selecao(), cores_modos[i], 19 if m[0].length() > 15 else 23)
+	botao("🌐 TORNEIO MULTIPLAYER", Rect2(412, 552, 456, 52), func() -> void: mostrar_mp(), Color(0.08, 0.5, 0.52, 0.97), 24)
 	# v3.3: botão ADMIN grande e visível já na tela inicial (funções atrás da senha)
-	var admin_btn := botao("🛠️ ADMIN", Rect2(415, 620, 450, 56), func() -> void: abrir_login_dev(), Color(0.72, 0.13, 0.1, 0.98), 28)
+	var admin_btn := botao("🛠️ ADMIN", Rect2(412, 614, 456, 60), func() -> void: abrir_login_dev(), Color(0.8, 0.13, 0.1, 0.98), 29)
 	admin_btn.name = "BotaoAdmin"
-	admin_btn.add_theme_stylebox_override("normal",
-		estilo_caixa(Color(0.72, 0.13, 0.1, 0.98), 16, Color(1, 0.85, 0.35), 5))
-	admin_btn.add_theme_stylebox_override("hover",
-		estilo_caixa(Color(0.85, 0.2, 0.14, 0.98), 16, Color(1, 0.92, 0.5), 5))
-	admin_btn.add_theme_stylebox_override("pressed",
-		estilo_caixa(Color(0.95, 0.3, 0.18, 0.98), 16, Color(1, 0.95, 0.6), 5))
 	var tw_admin := admin_btn.create_tween().set_loops()
 	tw_admin.tween_property(admin_btn, "scale", Vector2.ONE * 1.025, 0.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw_admin.tween_property(admin_btn, "scale", Vector2.ONE, 0.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	var dev_btn := botao("⚙", Rect2(1226, 664, 44, 44), func() -> void: abrir_login_dev(), Color(0.1, 0.09, 0.24, 0.55), 20)
-	dev_btn.modulate.a = 0.55
+	dev_btn.modulate.a = 0.35
 	var segurar_logo := Button.new()
 	segurar_logo.position = Vector2(390, 20)
 	segurar_logo.size = Vector2(500, 110)
@@ -731,8 +1009,9 @@ func mostrar_selecao() -> void:
 	tela = "selecao"
 	fundo_tela("salao", 0.35)
 	var titulos := {"livre": "⚔️ ESCOLHA SEU BRUXO", "sobrevivencia": "♾️ SOBREVIVÊNCIA", "torneio": "🏆 TORNEIO", "treino": "🎯 TREINO"}
-	rotulo(titulos.get(modo_sel, "BATALHA"), 42, Color(1, 0.85, 0.4), Vector2(30, 12))
-	rotulo("🪙 %d" % int(save.moedas), 30, Color(1, 0.9, 0.55), Vector2(1000, 18))
+	titulo_tela(titulos.get(modo_sel, "BATALHA"), Rect2(18, 8, 520, 62), 36)
+	painel(Rect2(958, 12, 148, 52), Color(0.06, 0.05, 0.16, 0.88))
+	rotulo("🪙 %d" % int(save.moedas), 27, Color(1, 0.9, 0.55), Vector2(958, 20), null, 148)
 	botao("⬅ Menu", Rect2(1120, 12, 135, 52), func() -> void: mostrar_menu(), Color(0.16, 0.12, 0.36, 0.95), 22)
 	if modo_sel == "livre":
 		for i in 3:
@@ -780,12 +1059,19 @@ func mostrar_selecao() -> void:
 	for i in cids.size():
 		var cid: String = cids[i]
 		var tx := 618.0 + i * 79.0
+		var mold := Panel.new()
+		mold.position = Vector2(tx - 3, 533)
+		mold.size = Vector2(76, 60)
+		mold.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		mold.add_theme_stylebox_override("panel", estilo_caixa(
+			Color(0.72, 0.5, 0.08, 1) if cenario_sel == cid else Color(0.14, 0.12, 0.3, 0.95),
+			8, Color(1, 0.88, 0.45) if cenario_sel == cid else Color(0.75, 0.68, 0.5, 0.7),
+			4 if cenario_sel == cid else 2))
+		conteudo_ui.add_child(mold)
 		if cenario_sel == cid:
-			var mold := Panel.new()
-			mold.position = Vector2(tx - 3, 533)
-			mold.size = Vector2(76, 60)
-			mold.add_theme_stylebox_override("panel", estilo_caixa(Color(0.6, 0.42, 0.08, 1), 8, Color(1, 0.88, 0.45), 4))
-			conteudo_ui.add_child(mold)
+			var tw_m := mold.create_tween().set_loops()
+			tw_m.tween_property(mold, "modulate", Color(1.25, 1.15, 0.9), 0.55).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			tw_m.tween_property(mold, "modulate", Color.WHITE, 0.55).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 		var tb := TextureButton.new()
 		tb.texture_normal = tex("res://assets/stages/" + cid + ".png")
 		tb.ignore_texture_size = true
@@ -808,10 +1094,20 @@ func mostrar_selecao() -> void:
 	var tw := lutar.create_tween().set_loops()
 	tw.tween_property(lutar, "scale", Vector2.ONE * 1.03, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.tween_property(lutar, "scale", Vector2.ONE, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	rotulo("Toque num bruxo para ver e escolher. Cadeado = comprar na Loja.", 20, Color(0.92, 0.92, 1), Vector2(30, 650))
+	rotulo("Toque num bruxo para ver e escolher.\nCadeado = comprar na Loja.", 19, Color(0.92, 0.92, 1), Vector2(30, 638))
 
 func preview_personagem(id: String, pos: Vector2, na_selecao: bool) -> void:
 	var d: Array = Dados.LUTADORES[id]
+	brilho_ui(pos + Vector2(-46, -26), 340, Color(d[7].r, d[7].g, d[7].b, 0.42))
+	var pedestal := Polygon2D.new()
+	var pts := PackedVector2Array()
+	for i in 28:
+		var a := TAU * i / 28.0
+		pts.append(Vector2(cos(a) * 104, sin(a) * 20))
+	pedestal.polygon = pts
+	pedestal.color = Color(0.98, 0.8, 0.4, 0.32)
+	pedestal.position = pos + Vector2(112, 302)
+	conteudo_ui.add_child(pedestal)
 	var spr := sprite_ui(id, pos, 300)
 	if na_selecao and not desbloqueado(id):
 		spr.modulate = Color(0.45, 0.45, 0.55)
@@ -884,14 +1180,17 @@ func grade_personagens(area: Rect2, foco: String, ao_clicar: Callable) -> void:
 		var cor := Color(0.5, 0.36, 0.09, 0.97) if sel else Color(0.1, 0.08, 0.26, 0.92)
 		var b := botao("", Rect2(x + 3, y + 3, cw - 6, ch - 6), func() -> void: ao_clicar.call(id), cor, 14)
 		if id == foco:
-			b.add_theme_stylebox_override("normal", estilo_caixa(cor.lightened(0.12), 16, Color(1, 0.9, 0.45), 5))
+			b.add_theme_stylebox_override("normal", estilo_caixa(Color(0.72, 0.5, 0.1, 0.98), 16, Color(1, 0.9, 0.45), 5))
+			var tw_f := b.create_tween().set_loops()
+			tw_f.tween_property(b, "modulate", Color(1.22, 1.14, 0.9), 0.55).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			tw_f.tween_property(b, "modulate", Color.WHITE, 0.55).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 		var tam := ch - 44.0
 		var tr := retrato(id, Vector2((cw - 6 - tam) / 2.0, 4), tam, b)
 		if not desbloqueado(id):
 			tr.modulate = Color(0.38, 0.38, 0.45)
 			rotulo("🔒%d" % int(dados[6]), 16, Color(1, 0.85, 0.4), Vector2(0, ch - 66), b, cw - 6)
 		if sel:
-			rotulo("✓ TIME", 15, Color(0.55, 1, 0.6), Vector2(0, 2), b, cw - 6)
+			rotulo("★ TIME", 14, Color(0.55, 1, 0.6), Vector2(0, 5), b, cw - 6)
 		var nome_curto: String = "Harry ★" if id == "harry_mestre" else String(dados[0]).split(" ")[0]
 		rotulo(nome_curto, 15, Color.WHITE, Vector2(0, ch - 38), b, cw - 6)
 
@@ -917,8 +1216,9 @@ func mostrar_loja() -> void:
 	limpar()
 	tela = "loja"
 	fundo_tela("hogsmeade", 0.35)
-	rotulo("🛒 LOJA DE PERSONAGENS", 42, Color(1, 0.85, 0.4), Vector2(30, 12))
-	rotulo("🪙 %d moedas" % int(save.moedas), 30, Color(1, 0.9, 0.55), Vector2(862, 18))
+	titulo_tela("🛒 LOJA DE PERSONAGENS", Rect2(18, 8, 560, 62), 36)
+	painel(Rect2(858, 12, 248, 52), Color(0.06, 0.05, 0.16, 0.88))
+	rotulo("🪙 %d MOEDAS" % int(save.moedas), 26, Color(1, 0.9, 0.55), Vector2(858, 20), null, 248)
 	botao("⬅ Menu", Rect2(1120, 12, 135, 52), func() -> void: mostrar_menu(), Color(0.16, 0.12, 0.36, 0.95), 22)
 	if not foco_loja in Dados.LUTADORES:
 		foco_loja = "hermione"
@@ -956,49 +1256,67 @@ func mostrar_loja() -> void:
 	dica.size = Vector2(320, 66)
 	rotulo("Toque num bruxo para ver o destaque, stats e feitiços.", 20, Color(0.92, 0.92, 1), Vector2(30, 650))
 
+func estilizar_campo(campo: LineEdit) -> void:
+	campo.add_theme_stylebox_override("normal",
+		estilo_caixa(Color(0.07, 0.06, 0.2, 0.97), 14, Color(0.92, 0.76, 0.36, 0.85), 2))
+	campo.add_theme_stylebox_override("focus",
+		estilo_caixa(Color(0.12, 0.1, 0.3, 0.98), 14, Color(1, 0.88, 0.45), 3))
+	campo.add_theme_color_override("font_color", Color(1, 0.97, 0.9))
+	campo.add_theme_color_override("font_placeholder_color", Color(0.75, 0.78, 0.9, 0.8))
+	campo.add_theme_color_override("caret_color", Color(1, 0.88, 0.45))
+
+func estilizar_slider(sl: HSlider) -> void:
+	sl.add_theme_stylebox_override("slider", estilo_caixa(Color(0.08, 0.07, 0.22, 0.95), 10, Color(0.92, 0.76, 0.36, 0.8), 2))
+	sl.add_theme_stylebox_override("grabber_area", estilo_caixa(Color(0.72, 0.5, 0.1, 0.97), 10, Color(0, 0, 0, 0), 0))
+	sl.add_theme_stylebox_override("grabber_area_highlight", estilo_caixa(Color(0.85, 0.62, 0.14, 0.97), 10, Color(0, 0, 0, 0), 0))
+
 func mostrar_config() -> void:
 	limpar()
 	tela = "config"
 	fundo_tela("salao", 0.4)
-	painel(Rect2(340, 80, 600, 540))
-	rotulo("⚙️ CONFIGURAÇÕES", 40, Color(1, 0.85, 0.4), Vector2(340, 105), null, 600)
-	rotulo("🎵 Música", 26, Color.WHITE, Vector2(400, 195))
+	painel(Rect2(330, 58, 620, 604))
+	titulo_tela("⚙️ CONFIGURAÇÕES", Rect2(370, 78, 540, 62), 38)
+	rotulo("🎵 MÚSICA", 25, Color.WHITE, Vector2(392, 176))
 	var sm := HSlider.new()
 	sm.min_value = 0; sm.max_value = 1; sm.step = 0.05; sm.value = float(save.musica)
-	sm.position = Vector2(560, 200); sm.size = Vector2(300, 40)
+	sm.position = Vector2(560, 180); sm.size = Vector2(300, 40)
 	sm.value_changed.connect(func(v: float) -> void:
 		save.musica = v
 		musica_player.volume_db = linear_to_db(maxf(0.001, v * 0.8))
 		salvar())
+	estilizar_slider(sm)
 	conteudo_ui.add_child(sm)
-	rotulo("🔊 Efeitos", 26, Color.WHITE, Vector2(400, 268))
+	rotulo("🔊 EFEITOS", 25, Color.WHITE, Vector2(392, 242))
 	var ss := HSlider.new()
 	ss.min_value = 0; ss.max_value = 1; ss.step = 0.05; ss.value = float(save.sfx)
-	ss.position = Vector2(560, 273); ss.size = Vector2(300, 40)
+	ss.position = Vector2(560, 246); ss.size = Vector2(300, 40)
 	ss.value_changed.connect(func(v: float) -> void:
 		save.sfx = v
 		salvar()
 		tocar("feitico", 0.7))
+	estilizar_slider(ss)
 	conteudo_ui.add_child(ss)
-	rotulo("🎚 Dificuldade da IA", 26, Color.WHITE, Vector2(400, 345), null, 480)
+	rotulo("🎚 DIFICULDADE DA IA", 25, Color.WHITE, Vector2(392, 310), null, 480)
 	var difs := ["Fácil", "Normal", "Difícil", "Lendário"]
 	for i in 4:
 		var cor := Color(0.62, 0.4, 0.1, 0.97) if int(save.dificuldade) == i else Color(0.2, 0.16, 0.44, 0.95)
-		botao(difs[i], Rect2(390 + i * 132, 395, 124, 56), func() -> void:
+		botao(difs[i], Rect2(386 + i * 132, 352, 124, 56), func() -> void:
 			save.dificuldade = i
 			salvar()
 			mostrar_config(), cor, 20)
-	rotulo("🗣 Vozes", 26, Color.WHITE, Vector2(400, 468))
+	rotulo("🗣 VOZES", 25, Color.WHITE, Vector2(392, 434))
 	var sv := HSlider.new()
 	sv.min_value = 0; sv.max_value = 1; sv.step = 0.05; sv.value = float(save.get("vozes", 0.9))
-	sv.position = Vector2(560, 473); sv.size = Vector2(300, 36)
+	sv.position = Vector2(560, 438); sv.size = Vector2(300, 36)
 	sv.value_changed.connect(func(v: float) -> void:
 		save.vozes = v
 		salvar()
 		falar_id("harry", "especial"))
+	estilizar_slider(sv)
 	conteudo_ui.add_child(sv)
-	rotulo("Touch: ◀▶ mover (2 toques = dash), ⬆ pulo, 👊 ataque (segurar = sopro),\n💥 pesado, Z especial (segurar = rajada, ⬆+Z = especial 2), Z⚡ ultimate, 🛡 defesa, 🔋 carregar.", 17, Color(0.9, 0.9, 1), Vector2(390, 470), null, 500)
-	botao("⬅ Voltar", Rect2(520, 545, 240, 62), func() -> void: mostrar_menu())
+	var ajuda := rotulo("CONTROLES: ◀▶ mover (2 toques = dash) • ⬆ pulo • 👊 ataque (segurar = sopro) • 💥 pesado • Z especial (segurar = rajada, ⬆+Z = especial 2) • Z⚡ ultimate • 🛡 defesa • 🔋 carregar mana", 17, Color(0.9, 0.9, 1), Vector2(386, 492), null, 508)
+	ajuda.size = Vector2(508, 62)
+	botao("⬅ Voltar", Rect2(520, 566, 240, 64), func() -> void: mostrar_menu())
 
 func mostrar_historia() -> void:
 	limpar()
@@ -1006,7 +1324,7 @@ func mostrar_historia() -> void:
 	fundo_tela("patio", 0.3)
 	sprite_ui("harry", Vector2(30, 330), 350)
 	sprite_ui("voldemort", Vector2(985, 330), 350, true)
-	rotulo("📖 MODO HISTÓRIA", 46, Color(1, 0.85, 0.4), Vector2(290, 20), null, 700)
+	titulo_tela("📖 MODO HISTÓRIA", Rect2(340, 14, 600, 66), 42)
 	for i in Dados.HISTORIA.size():
 		var cap: Array = Dados.HISTORIA[i]
 		var liberado := i <= int(save.historia)
@@ -1115,7 +1433,7 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.anel_aura.visible = false
 	l.add_child(l.anel_aura)
 	l.aura = CPUParticles2D.new()
-	l.aura.amount = 110
+	l.aura.amount = 150
 	l.aura.lifetime = 0.52
 	l.aura.emission_shape = CPUParticles2D.EMISSION_SHAPE_SPHERE
 	l.aura.emission_sphere_radius = 44.0 * l.escala
@@ -1223,6 +1541,24 @@ func particulas_ambiente(cenario: String) -> void:
 	p.color = c[0]
 	p.z_index = -8
 	mundo.add_child(p)
+	# segunda camada: partículas maiores e mais lentas (profundidade)
+	var p2 := CPUParticles2D.new()
+	p2.amount = maxi(8, int(c[3]) / 2)
+	p2.lifetime = 6.5
+	p2.preprocess = 6.5
+	p2.emission_shape = CPUParticles2D.EMISSION_SHAPE_RECTANGLE
+	p2.emission_rect_extents = Vector2(largura_tela / 2, H / 2)
+	p2.position = Vector2(W / 2, H / 2)
+	p2.direction = c[1]
+	p2.spread = 30.0
+	p2.initial_velocity_min = float(c[2]) * 0.22
+	p2.initial_velocity_max = float(c[2]) * 0.45
+	p2.gravity = Vector2.ZERO
+	p2.scale_amount_min = 4.5
+	p2.scale_amount_max = 8.5
+	p2.color = Color(c[0].r, c[0].g, c[0].b, c[0].a * 0.4)
+	p2.z_index = -7
+	mundo.add_child(p2)
 
 func iniciar_luta() -> void:
 	limpar()
@@ -1464,21 +1800,21 @@ func anunciar(texto: String, cor := Color(1, 0.85, 0.4), grande := false) -> voi
 func criar_hud() -> void:
 	# HUD na raiz (tela real): barras esticam e retratos ficam nos cantos reais
 	hud.hp0 = BarraChanfrada.new()
-	hud.hp0.size = Vector2(478, 24)
+	hud.hp0.size = Vector2(478, 27)
 	hud.hp0.cor = Color(0.35, 0.92, 0.42)
 	raiz_ui.add_child(hud.hp0)
 	hud.hp1 = BarraChanfrada.new()
-	hud.hp1.size = Vector2(478, 24)
+	hud.hp1.size = Vector2(478, 27)
 	hud.hp1.cor = Color(0.35, 0.92, 0.42)
 	hud.hp1.invertida = true
 	raiz_ui.add_child(hud.hp1)
 	hud.mp0 = BarraChanfrada.new()
-	hud.mp0.size = Vector2(330, 14)
-	hud.mp0.cor = Color(0.35, 0.68, 1.0)
+	hud.mp0.size = Vector2(330, 16)
+	hud.mp0.cor = Color(0.12, 0.48, 1.0)
 	hud.mp0.segmentada = true
 	raiz_ui.add_child(hud.mp0)
 	hud.mp1 = BarraChanfrada.new()
-	hud.mp1.size = Vector2(330, 14)
+	hud.mp1.size = Vector2(330, 16)
 	hud.mp1.cor = Color(0.78, 0.48, 1.0)
 	hud.mp1.segmentada = true
 	hud.mp1.invertida = true
@@ -1488,7 +1824,27 @@ func criar_hud() -> void:
 	hud.nome0 = rotulo(lutadores[0].nome, 18, Color.WHITE, Vector2(88, 58), raiz_ui)
 	hud.nome1 = rotulo(lutadores[1].nome, 18, Color.WHITE, Vector2(744, 58), raiz_ui, 448)
 	hud.nome1.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	hud.timer = rotulo("99", 38, Color(1, 0.9, 0.5), Vector2(590, 8), raiz_ui, 100)
+	hud.timer_fundo = Panel.new()
+	hud.timer_fundo.size = Vector2(104, 62)
+	hud.timer_fundo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.timer_fundo.add_theme_stylebox_override("panel",
+		estilo_caixa(Color(0.35, 0.1, 0.3, 0.96), 18, Color(1, 0.86, 0.42), 3))
+	raiz_ui.add_child(hud.timer_fundo)
+	hud.timer = rotulo("99", 40, Color(1, 0.92, 0.55), Vector2(590, 10), raiz_ui, 100)
+	hud.combo_fundo0 = Panel.new()
+	hud.combo_fundo0.size = Vector2(238, 64)
+	hud.combo_fundo0.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.combo_fundo0.add_theme_stylebox_override("panel",
+		estilo_caixa(Color(0.55, 0.22, 0.06, 0.88), 16, Color(1, 0.8, 0.4, 0.9), 2))
+	hud.combo_fundo0.visible = false
+	raiz_ui.add_child(hud.combo_fundo0)
+	hud.combo_fundo1 = Panel.new()
+	hud.combo_fundo1.size = Vector2(238, 64)
+	hud.combo_fundo1.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.combo_fundo1.add_theme_stylebox_override("panel",
+		estilo_caixa(Color(0.5, 0.1, 0.16, 0.88), 16, Color(1, 0.65, 0.5, 0.9), 2))
+	hud.combo_fundo1.visible = false
+	raiz_ui.add_child(hud.combo_fundo1)
 	hud.combo0 = rotulo("", 40, Color(1, 0.78, 0.3), Vector2(36, 150), raiz_ui, 300)
 	hud.combo0.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	hud.combo1 = rotulo("", 40, Color(1, 0.55, 0.45), Vector2(944, 150), raiz_ui, 300)
@@ -1497,8 +1853,8 @@ func criar_hud() -> void:
 	anuncio = rotulo("", 64, Color(1, 0.85, 0.4), Vector2(140, 238), raiz_ui, 1000)
 	anuncio.size = Vector2(1000, 110)
 	hud.banco_nos = []
-	hud.pausa_btn = botao("⏸", Rect2(618, 52, 44, 40), func() -> void: alternar_pausa(),
-		Color(0.16, 0.12, 0.38, 0.9), 26, raiz_ui)
+	hud.pausa_btn = botao("⏸", Rect2(616, 70, 48, 44), func() -> void: alternar_pausa(),
+		Color(0.32, 0.34, 0.36, 0.92), 20, raiz_ui)
 	criar_controles()
 	posicionar_hud()
 	atualizar_banco_hud()
@@ -1512,25 +1868,32 @@ func posicionar_hud() -> void:
 	var centro := largura_tela / 2.0
 	var hp_w := centro - 84.0 - 72.0
 	var mp_w := hp_w * 0.69
-	hud.hp0.position = Vector2(84, 14)
-	hud.hp0.size = Vector2(hp_w, 24)
-	hud.hp1.position = Vector2(centro + 72, 14)
-	hud.hp1.size = Vector2(hp_w, 24)
-	hud.mp0.position = Vector2(88, 42)
-	hud.mp0.size = Vector2(mp_w, 14)
-	hud.mp1.position = Vector2(largura_tela - 88 - mp_w, 42)
-	hud.mp1.size = Vector2(mp_w, 14)
+	hud.hp0.position = Vector2(84, 12)
+	hud.hp0.size = Vector2(hp_w, 27)
+	hud.hp1.position = Vector2(centro + 72, 12)
+	hud.hp1.size = Vector2(hp_w, 27)
+	hud.mp0.position = Vector2(88, 43)
+	hud.mp0.size = Vector2(mp_w, 16)
+	hud.mp1.position = Vector2(largura_tela - 88 - mp_w, 43)
+	hud.mp1.size = Vector2(mp_w, 16)
 	hud.retrato0.position = Vector2(14, 8)
 	hud.retrato1.position = Vector2(largura_tela - 72, 8)
 	hud.nome0.position = Vector2(88, 58)
 	hud.nome1.position = Vector2(centro + 76, 58)
 	hud.nome1.size = Vector2(hp_w - 4, 30)
-	hud.timer.position = Vector2(centro - 50, 8)
-	hud.info.position = Vector2(centro - 150, 52)
-	hud.combo0.position = Vector2(36, 150)
-	hud.combo1.position = Vector2(largura_tela - 336, 150)
+	hud.timer.position = Vector2(centro - 50, 10)
+	if hud.has("timer_fundo"):
+		hud.timer_fundo.position = Vector2(centro - 52, 4)
+	if hud.has("combo_fundo0"):
+		hud.combo_fundo0.position = Vector2(28, 142)
+		hud.combo_fundo1.position = Vector2(largura_tela - 266, 142)
+	hud.info.position = Vector2(centro - 150, 118)
+	hud.combo0.position = Vector2(28, 150)
+	hud.combo0.size = Vector2(238, 56)
+	hud.combo1.position = Vector2(largura_tela - 266, 150)
+	hud.combo1.size = Vector2(238, 56)
 	anuncio.position = Vector2(centro - 500, 238)
-	hud.pausa_btn.position = Vector2(centro - 22, 52)
+	hud.pausa_btn.position = Vector2(centro - 22, 70)
 	for barra in [hud.hp0, hud.hp1, hud.mp0, hud.mp1]:
 		barra.queue_redraw()
 
@@ -1583,7 +1946,21 @@ func criar_controles() -> void:
 
 func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor := Color(0.16, 0.12, 0.4, 0.85)) -> void:
 	var b := Button.new()
-	b.text = texto
+	var icones := {"esq": "seta_esq", "dir": "seta_dir", "pulo": "seta_cima",
+		"atq": "punho", "pesado": "explosao", "defesa": "escudo",
+		"carregar": "energia", "ult": "raio"}
+	var circulos := {"esq": "cinza", "dir": "cinza", "pulo": "azul",
+		"atq": "vermelho", "pesado": "dourado", "defesa": "azul",
+		"esp": "roxo", "ult": "dourado", "carregar": "verde"}
+	b.text = "Z" if chave in ["esp", "ult"] else ""
+	if icones.has(chave):
+		var ti := tex_se_existir("res://assets/ui/icone_" + icones[chave] + ".png")
+		if ti:
+			b.icon = ti
+			b.expand_icon = true
+			b.add_theme_constant_override("icon_max_width",
+				int(raio * (0.95 if chave == "ult" else 1.25)))
+			b.add_theme_constant_override("h_separation", 2)
 	b.position = centro - Vector2(raio, raio)
 	b.size = Vector2(raio * 2, raio * 2)
 	b.pivot_offset = Vector2(raio, raio)
@@ -1595,10 +1972,26 @@ func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor
 	b.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
 	b.add_theme_constant_override("shadow_offset_x", 1)
 	b.add_theme_constant_override("shadow_offset_y", 1)
-	b.add_theme_stylebox_override("normal", estilo_caixa(cor, int(raio), Color(1, 0.88, 0.55, 0.75), 3))
-	b.add_theme_stylebox_override("hover", estilo_caixa(cor, int(raio), Color(1, 0.88, 0.55, 0.75), 3))
-	b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.45), int(raio), Color(1, 0.95, 0.65), 4))
+	var nome_circ: String = circulos.get(chave, "azul")
+	var t_circ := tex_se_existir("res://assets/ui/circulo_" + nome_circ + ".png")
+	var t_press := tex_se_existir("res://assets/ui/circulo_" + nome_circ + "_pressionado.png")
+	if t_circ:
+		var sn := StyleBoxTexture.new()
+		sn.texture = t_circ
+		sn.modulate_color = Color(1, 1, 1, 0.88)
+		b.add_theme_stylebox_override("normal", sn)
+		b.add_theme_stylebox_override("hover", sn)
+		var sp := StyleBoxTexture.new()
+		sp.texture = t_press if t_press else t_circ
+		sp.modulate_color = Color(1.3, 1.22, 1.05, 1)
+		b.add_theme_stylebox_override("pressed", sp)
+	else:
+		b.add_theme_stylebox_override("normal", estilo_caixa(cor, int(raio), Color(1, 0.88, 0.55, 0.75), 3))
+		b.add_theme_stylebox_override("hover", estilo_caixa(cor, int(raio), Color(1, 0.88, 0.55, 0.75), 3))
+		b.add_theme_stylebox_override("pressed", estilo_caixa(cor.lightened(0.45), int(raio), Color(1, 0.95, 0.65), 4))
 	b.add_theme_stylebox_override("focus", estilo_caixa(Color(0, 0, 0, 0), int(raio), Color(0, 0, 0, 0), 0))
+	b.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.09, 0.95))
+	b.add_theme_constant_override("outline_size", 7)
 	b.button_down.connect(func() -> void:
 		botoes[chave] = true
 		b.create_tween().tween_property(b, "scale", Vector2.ONE * 0.9, 0.06))
@@ -1944,6 +2337,8 @@ func atualizar_hud(delta := 0.0) -> void:
 		Color(1, 0.4, 0.35) if tempo_luta <= 10.0 and int(tempo_global * 4.0) % 2 == 0 else Color(1, 0.9, 0.5))
 	for i in 2:
 		var rot: Label = hud.combo0 if i == 0 else hud.combo1
+		var fundo_combo: Panel = hud.combo_fundo0 if i == 0 else hud.combo_fundo1
+		fundo_combo.visible = combo[i] >= 3
 		if combo[i] >= 3:
 			rot.text = "%d HITS!" % combo[i]
 			if combo[i] != combo_mostrado[i]:
@@ -2867,6 +3262,7 @@ func abrir_login_dev() -> void:
 	campo.position = Vector2(490, 310)
 	campo.size = Vector2(300, 54)
 	campo.add_theme_font_size_override("font_size", 24)
+	estilizar_campo(campo)
 	camada.add_child(campo)
 	var erro := rotulo("", 20, Color(1, 0.5, 0.45), Vector2(440, 372), camada, 400)
 	var entrar := Button.new()
@@ -3001,7 +3397,7 @@ func mostrar_mp(status := "") -> void:
 	limpar()
 	tela = "mp"
 	fundo_tela("ministerio", 0.3)
-	rotulo("🌐 TORNEIO MULTIPLAYER", 44, Color(1, 0.85, 0.4), Vector2(240, 24), null, 800)
+	titulo_tela("🌐 TORNEIO MULTIPLAYER", Rect2(290, 16, 700, 64), 40)
 	rotulo("Crie uma sala ou entre pelo IP do anfitrião (mesma Wi-Fi).", 22, Color.WHITE, Vector2(240, 82), null, 800)
 	painel(Rect2(330, 130, 620, 470))
 	rotulo("Seu nome:", 24, Color.WHITE, Vector2(380, 160))
@@ -3011,13 +3407,14 @@ func mostrar_mp(status := "") -> void:
 	campo_nome.size = Vector2(340, 50)
 	campo_nome.max_length = 16
 	campo_nome.add_theme_font_size_override("font_size", 26)
+	estilizar_campo(campo_nome)
 	conteudo_ui.add_child(campo_nome)
-	rotulo("Personagem:", 24, Color.WHITE, Vector2(380, 232))
-	retrato_emoldurado(String(mp.personagem), Vector2(560, 222), 92)
+	rotulo("Bruxo:", 24, Color.WHITE, Vector2(380, 244))
+	retrato_emoldurado(String(mp.personagem), Vector2(606, 222), 92)
 	rotulo(Dados.LUTADORES[String(mp.personagem)][0], 24, Color(1, 0.9, 0.55), Vector2(380, 322), null, 520)
-	botao("◀", Rect2(480, 238, 58, 58), func() -> void:
+	botao("◀", Rect2(528, 238, 58, 58), func() -> void:
 		_mp_ciclar_personagem(-1, campo_nome.text), Color(0.18, 0.14, 0.42, 0.97), 28)
-	botao("▶", Rect2(742, 238, 58, 58), func() -> void:
+	botao("▶", Rect2(718, 238, 58, 58), func() -> void:
 		_mp_ciclar_personagem(1, campo_nome.text), Color(0.18, 0.14, 0.42, 0.97), 28)
 	for i in 2:
 		var tam := 4 if i == 0 else 8
@@ -3034,6 +3431,7 @@ func mostrar_mp(status := "") -> void:
 	campo_ip.position = Vector2(650, 442)
 	campo_ip.size = Vector2(210, 66)
 	campo_ip.add_theme_font_size_override("font_size", 24)
+	estilizar_campo(campo_ip)
 	conteudo_ui.add_child(campo_ip)
 	botao("➡ ENTRAR", Rect2(650, 522, 210, 60), func() -> void:
 		_mp_salvar_identidade(campo_nome.text)
@@ -3172,7 +3570,7 @@ func mostrar_lobby_mp() -> void:
 	limpar()
 	tela = "lobby"
 	fundo_tela("salao", 0.35)
-	rotulo("🏰 LOBBY DO TORNEIO", 42, Color(1, 0.85, 0.4), Vector2(240, 20), null, 800)
+	titulo_tela("🏰 LOBBY DO TORNEIO", Rect2(340, 12, 600, 60), 38)
 	if mp.host:
 		rotulo("Você é o anfitrião • porta 7777 • passe seu IP da Wi-Fi", 21, Color(0.9, 0.95, 1), Vector2(240, 72), null, 800)
 	painel(Rect2(40, 115, 560, 430))
@@ -3197,6 +3595,7 @@ func mostrar_lobby_mp() -> void:
 	campo.size = Vector2(400, 52)
 	campo.max_length = 80
 	campo.add_theme_font_size_override("font_size", 22)
+	estilizar_campo(campo)
 	conteudo_ui.add_child(campo)
 	botao("Enviar", Rect2(1082, 452, 130, 52), func() -> void: _mp_mandar_chat(campo.text), Color(0.18, 0.14, 0.42, 0.97), 22)
 	var rapidas := ["Boa sorte! 🍀", "Que vença o melhor! ⚔️", "Estou pronto! 🔥"]
@@ -3237,7 +3636,7 @@ func mostrar_chave_mp() -> void:
 	limpar()
 	tela = "chave"
 	fundo_tela("quadribol", 0.35)
-	rotulo("🏆 CHAVE DO TORNEIO", 42, Color(1, 0.85, 0.4), Vector2(240, 18), null, 800)
+	titulo_tela("🏆 CHAVE DO TORNEIO", Rect2(340, 10, 600, 60), 38)
 	var nomes_rodada := ["Primeira fase", "Semifinal", "FINAL"]
 	for r in mp.chave.size():
 		var x: float = 60.0 + float(r) * 420.0

@@ -1,6 +1,6 @@
-# Sumarius 2D — Lendas de Hogwarts (v3.3)
+# Sumarius 2D — Lendas de Hogwarts (v3.4)
 
-Jogo de **luta 2D** estilo *Z Legends 3* com personagens de Harry Potter batalháveis,
+Jogo de **luta 2D** estilo *Z Legends* com personagens de Harry Potter batalháveis,
 feito em Godot 4.3 (OpenGL Compatibility) para Android.
 
 > **Aviso:** jogo de fã, **não comercial e não oficial**, sem nenhuma ligação com
@@ -8,6 +8,36 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
 > cenários) e todos os sons são **originais, gerados por código** — nenhum
 > sprite, áudio ou texto oficial foi copiado. As falas da história e as frases
 > de entrada/vitória foram escritas para este projeto.
+
+## Novidades da v3.4
+
+- **Menus refinados no estilo arcade da série Z Legends** (referência de
+  estilo/layout; arte 100% original, sem copiar UI/sprites de nenhum jogo):
+  menu principal com fundo vivo (faixas diagonais, faíscas flutuantes, auras
+  atrás dos bruxos em idle), logo em camadas com sombra, painel central,
+  moedas/vitórias com ícones desenhados e hierarquia clara de modos.
+- **Botões novos** (`tools/gerar_ui_graficos_v34.py` gera `assets/ui/`):
+  placas com degradê vivo, brilho superior, borda clara/dourada e sombra,
+  texto em caixa alta com contorno e **ícone desenhado** por modo (espadas,
+  livro, troféu, alvo, loja, engrenagem, globo, chave inglesa do ADMIN);
+  efeito de apertar (escala + brilho) e som. Seleção/loja/configurações/
+  história/lobby/chave no mesmo padrão: faixas de título, painéis com moldura
+  e gloss, grade de retratos com foco pulsante, prévia com pedestal e aura da
+  cor do personagem, barras de atributos segmentadas com brilho, moldura em
+  todas as miniaturas de cenário, sliders e campos de texto estilizados e
+  **transição rápida** ao trocar de tela.
+- **HUD de luta estilo Z Legends**: botões circulares com degradê, anel claro
+  e **ícones desenhados** (punho, explosão, escudo, energia, raio, setas) no
+  lugar dos emojis, mantendo o HUD limpo (essenciais + gestos); barras de
+  vida/mana chanfradas com divisões de segmento, brilho e gema na ponta;
+  timer central em medalhão; combo "N HITS!" sobre placa arcade.
+- **Gráficos com acabamento mais vibrante**: sprites/retratos/cenários
+  regenerados com saturação/contraste maiores, contorno reforçado e luz
+  ambiente/vinheta nos cenários (pixel nítido *nearest*, personagens no mesmo
+  tamanho da v3.3); partículas ambientes em duas camadas, aura mais densa e
+  clarão de estrela nas explosões.
+- Mantém: tela cheia imersiva, botão ADMIN visível (senha), 25 lutadores,
+  modos, história, loja, save, torneio multiplayer e sons/vozes pt-BR.
 
 ## Novidades da v3.3
 
@@ -93,10 +123,12 @@ main.tscn              # cena mínima
 scripts/main.gd        # jogo inteiro: menus, VS/entradas, luta, IA, modos, loja, cutscenes
 scripts/data.gd        # elenco (25), cenários, história, frases e tipos de entrada
 tools/gerar_assets.py  # gera sprites, retratos, cenários e áudios originais
+tools/gerar_ui_graficos_v34.py  # UI arcade (assets/ui) + acabamento gráfico v3.4
 assets/sprites/        # spritesheets 19 frames de 192x256 por personagem
 assets/portraits/      # retratos 320x320 para seleção, VS e cutscenes
 assets/stages/         # 8 cenários 1920x1080 em 3 camadas (_mid/_fg p/ parallax)
 assets/audio/          # músicas e efeitos sintetizados (.wav)
+assets/ui/             # placas, botões circulares e ícones desenhados (v3.4)
 ```
 
 Para regenerar os assets: `python3 tools/gerar_assets.py` (requer Pillow).
@@ -106,7 +138,7 @@ Depois abra o projeto no Godot para importar.
 
 Godot 4.3 → Project → Export → Android (preset em `export_presets.cfg`,
 coberto pelo `.gitignore`): package `com.jadsom.sumarius`, arm64-v8a,
-versão **3.1 (code 5)**. Para teste, exporte APK debug assinado com sua
+versão **3.4 (code 8)**. Para teste, exporte APK debug assinado com sua
 keystore de debug; nunca commite keystores.
 
 ## Novidades da v3.2
