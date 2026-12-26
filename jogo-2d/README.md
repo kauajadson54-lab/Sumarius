@@ -1,4 +1,4 @@
-# Sumarius 2D — Lendas de Hogwarts (v3.5)
+# Sumarius 2D — Lendas de Hogwarts (v3.6)
 
 Jogo de **luta 2D** estilo *Z Legends* com personagens de Harry Potter batalháveis,
 feito em Godot 4.3 (OpenGL Compatibility) para Android.
@@ -8,6 +8,30 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
 > cenários) e todos os sons são **originais, gerados por código** — nenhum
 > sprite, áudio ou texto oficial foi copiado. As falas da história e as frases
 > de entrada/vitória foram escritas para este projeto.
+
+## Novidades da v3.6 — Excalibur, a lâmina que escolhe reis
+
+- **Companheira realista e falante**: a Excalibur (folha de sprites realista
+  em `assets/excalibur/`, frames 384×384, 6 animações) flutua ao lado do
+  seu bruxo em todas as lutas — **já vem desbloqueada e ligada** ("ela
+  escolheu você"); ligue/desligue no botão **🗡️ EXCALIBUR** da tela de
+  seleção, no card dela na **Loja** ou no painel **ADMIN**. A preferência
+  fica salva.
+- **Ela luta junto**: corta com dano bônus no finalizador do combo de 5
+  golpes e no golpe pesado, gira e empurra o oponente na **defesa
+  perfeita**, avança na **perseguição** (estocada) e entra no **ultimate**
+  com animação de carga, corte de luz atravessando a tela e +18% de dano.
+  Tem cooldown próprio para não quebrar o equilíbrio. Nas dificuldades
+  **Difícil/Lendário**, o oponente também tem a Excalibur dele (violeta).
+- **Ela fala** (balão + voz feminina grave com eco metálico, gerada com
+  Piper TTS de voz CC0 — `tools/gerar_vozes_excalibur.py`; personalidade e
+  falas em `assets/excalibur/personalidade.md`): ao despertar, no início
+  da batalha, em combo ÓTIMO+, no parry ("Previsível."), ao apanhar forte,
+  no especial (com ciúme ocasional da varinha), no ultimate, na vitória,
+  na derrota e se você ficar parado. Sem spam: cooldown entre falas e o
+  volume segue o ajuste de Vozes. No **menu**, ela flutua ao lado do logo:
+  toque nela para ouvir a apresentação ("Eu sou Excalibur. E eu escolhi
+  você.").
 
 ## Novidades da v3.5 — combate refeito
 
