@@ -30,6 +30,14 @@ FALAS = {
     "derrota": "Levante-se... um rei não termina assim. Eu espero.",
     "ociosa": "Está me admirando ou vai me usar? Não tenho pressa. Tenho séculos.",
     "ciume": "Outra arma? Veremos quem você chama quando o perigo chegar.",
+    # traço chato/superior com outras armas (pedido do Jadsom)
+    "chata_varinha": "Isso aí? Um graveto com pretensão. Eu já cortei dragões, querido.",
+    "chata_brinquedo": "Que fofo. Ele trouxe um brinquedo para enfrentar uma lenda.",
+    "chata_graveto": "Ah, claro. Use o graveto. Eu fico aqui, sendo eterna, esperando.",
+    "chata_elogio": "Bonita? Bonita sou eu. Ela é... funcional. Como uma colher.",
+    "chata_comparando": "Existem armas famosas. E existe eu. Não confundam as categorias.",
+    "chata_cortou": "Viu? É assim que uma arma de verdade trabalha. Anotem.",
+    "chata_emburrada": "Não estou com ciúme. Estou decepcionada. É diferente. É pior.",
 }
 
 def eco_metalico(x):

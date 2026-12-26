@@ -1,4 +1,4 @@
-# Sumarius 2D — Lendas de Hogwarts (v3.6)
+# Sumarius 2D — Lendas de Hogwarts (v3.7)
 
 Jogo de **luta 2D** estilo *Z Legends* com personagens de Harry Potter batalháveis,
 feito em Godot 4.3 (OpenGL Compatibility) para Android.
@@ -8,6 +8,58 @@ feito em Godot 4.3 (OpenGL Compatibility) para Android.
 > cenários) e todos os sons são **originais, gerados por código** — nenhum
 > sprite, áudio ou texto oficial foi copiado. As falas da história e as frases
 > de entrada/vitória foram escritas para este projeto.
+
+## Novidades da v3.7 — sprites novos, Rei Arthur, diálogos e Codex
+
+- **Sprites novos do zero para todos os 26 lutadores**
+  (`tools/gerar_sprites_v37.py`, arte original por código): folha de
+  **42 frames** de 192×256 por personagem — idle respirando (4), andar (6),
+  dash (2), pulo subindo/caindo, **ataques leves 1–5 distintos** (preparação
+  + golpe), pesado, especial, ultimate, defesa, defesa perfeita, apanhando
+  leve/forte, caído, levantando, K.O., vitória, entrada e **falando**
+  (boca e gesto). Pixel art nítida (grade 96×128 ampliada com NEAREST),
+  identidade forte de cada um (cachecol, óculos, barba, chapéu, orelhas do
+  Dobby, olho mágico do Moody, cobra do Voldemort...) e **retratos refeitos**
+  com fundo temático e moldura dourada.
+- **Rei Arthur, personagem novo (#26)**: armadura prateada/dourada, capa
+  vermelha, coroa e a Excalibur na mão. Stats fortes e equilibrados
+  (625 de vida, poder 69, magia 76), especiais **Corte Sagrado** (onda de
+  luz) e **Julgamento do Rei** (estocada luminosa que avança), ultimate
+  **Excalibur, Liberte-se** com a fala dela. Entrada própria: portal de luz
+  com a Excalibur voando até ele. **8.000 moedas** na Loja ou pelo ADMIN.
+- **Excalibur EXCLUSIVA do Arthur**: nenhum outro lutador a empunha, seja
+  jogador ou IA em qualquer dificuldade. Com o Arthur ela flutua ao lado,
+  corta no finalizador/pesado, gira no parry, avança na perseguição, entra
+  no ultimate (+18% e corte de luz) e fala com voz/balão. No menu ela segue
+  como mascote (toque = apresentação).
+- **Excalibur chata e superior com outras armas**: necessidade constante de
+  se achar melhor que varinhas/espadas/cajados — debocha no diálogo
+  ("um graveto com pretensão"), quando o oponente usa especial ("trouxe um
+  brinquedo para enfrentar uma lenda"), se gaba ao cortar, fica emburrada
+  e cobra ser lembrada como a maior. Engraçada de tão chata, leal ao
+  Arthur acima de tudo, com cooldown anti-spam.
+- **Diálogos em turnos antes de cada luta**: os dois lutadores conversam
+  (2–4 falas alternadas, balão + voz + animação de falar; toque avança,
+  botão pula; ligue/desligue na seleção ou nas Configurações).
+  **Rivalidades** têm falas próprias (Harry×Draco, Harry×Voldemort,
+  Dumbledore×Voldemort, Snape×Harry, Arthur×Excalibur se metendo,
+  Arthur×Dumbledore, Dobby×Lucius, Neville×Bellatrix e mais); os demais
+  pares usam as provocações do Codex. **História** com diálogos melhorados
+  e voz em todas as falas dos 6 capítulos.
+- **📖 CODEX** no menu principal: enciclopédia detalhada com página de cada
+  um dos 26 lutadores (retrato, título, história, stats, especiais/ultimate
+  descritos, falas marcantes, rivalidades), página especial do **Rei
+  Arthur e da Excalibur** (personalidade, assinatura, lenda), **cenários**
+  com descrição (toque para escolher) e lista de **golpes/feitiços**.
+- **Botões novos e organizados**: menu com hierarquia clara (Batalha em
+  destaque, grade de modos, Multiplayer/Configurações, ADMIN visível),
+  seleção/loja/história/configurações consistentes (voltar, diálogos
+  ligar/desligar) e **HUD de luta agrupado** (MOVER à esquerda; grade 3×2
+  à direita: mana/especial/pesado e ultimate/defesa/ataque, com legendas),
+  mantendo o HUD limpo e os gestos da v3.5.
+- Vozes novas geradas com Piper TTS pt-BR (CC0): Arthur, diálogos,
+  rivalidades, História e falas novas da Excalibur
+  (`tools/gerar_vozes_v37.py`, `tools/gerar_vozes_excalibur.py`).
 
 ## Novidades da v3.6 — Excalibur, a lâmina que escolhe reis
 

@@ -1,7 +1,9 @@
 extends Node2D
-## Sumarius 2D v3.6 — luta estilo Z Legends com personagens de Harry Potter.
-## v3.6: EXCALIBUR realista e falante como companheira de luta (flutua ao
-## lado, corta junto, gira no parry, ultimate junto, falas com voz própria).
+## Sumarius 2D v3.7 — luta estilo Z Legends com personagens de Harry Potter.
+## v3.7: sprites NOVOS do zero p/ todos (42 frames detalhados), Rei Arthur
+## novo e ÚNICO portador da Excalibur falante, diálogos em turnos antes da
+## luta (rivalidades com voz), Codex detalhado e botões reorganizados.
+## v3.6: EXCALIBUR realista e falante como companheira de luta.
 ## v3.5: combate refeito (buffer, cancelamentos, parry, agarrão, teleporte,
 ## juggle, colisão de feitiços/duelo de feixes, IA reativa, treino melhor).
 ## v3.4: menus/botões/HUD refinados no estilo arcade da série Z Legends
@@ -9,9 +11,9 @@ extends Node2D
 ## gráficos com acabamento mais vibrante; mantém tela cheia, ADMIN visível,
 ## lutadores menores, vozes pt-BR e torneio multiplayer.
 ## Jogo de fã, não comercial e não oficial. Arte e sons originais por código.
-## Spritesheet novo: 19 frames de 192x256 (0 idle, 1 idle2, 2-5 andar, 6 pulo,
-## 7 dash, 8/9/10 combo, 11 pesado, 12 cast, 13 ultimate, 14 defesa, 15 hurt,
-## 16 K.O., 17 vitória, 18 entrada). Folhas antigas (8 frames) têm fallback.
+## Spritesheet v3.7: 42 frames de 192x256 (mapa completo em
+## tools/gerar_sprites_v37.py). As poses internas 0-18 são semânticas e
+## Lutador.atualizar_quadro() escolhe o frame detalhado de cada animação.
 const Dados = preload("res://scripts/data.gd")
 const W := 1280.0
 const H := 720.0
@@ -20,7 +22,7 @@ const ALTURA_LUTADOR := 250.0  # v3.3: ~35% da altura (proporção Z Legends 3)
 
 var save := {"moedas": 500, "desbloqueados": ["harry", "ron"], "historia": 0,
 	"musica": 0.7, "sfx": 0.9, "vozes": 0.9, "nome_mp": "Bruxo", "dificuldade": 1, "vitorias": 0,
-	"excalibur_desbloqueada": true, "excalibur_ativa": true}  # ela escolheu o portador
+	"excalibur_desbloqueada": true, "excalibur_ativa": true, "dialogos": true}
 var tela := "menu"
 var ui: CanvasLayer
 var raiz_ui: Control          # tela real inteira (fundo, HUD ancorado nas bordas)
@@ -114,6 +116,13 @@ const EXCALIBUR_ANIMS := {"idle": [0, 8, 10.0], "corte": [1, 8, 18.0],
 	"invocacao": [5, 8, 10.0]}  # nome: [linha, frames, fps]
 var excaliburs: Array = [null, null]  # companheira de cada lado (Dictionary ou null)
 var excalibur_ui_anim: Array = []     # espada animada em menu/seleção/loja
+var dialogo_falas: Array = []   # v3.7: diálogo em turnos antes da luta
+var dialogo_idx := 0
+var dialogo_t := 0.0
+var dialogo_camada: Control
+var dialogo_feito := false
+var codex_foco := "arthur"
+var codex_pagina := "lutador"   # lutador | excalibur | cenarios | golpes
 var mp := {"ativo": false, "host": false, "nome": "Bruxo", "personagem": "harry",
 	"jogadores": {}, "chave": [], "tamanho": 4, "rodada": 0, "chat": [], "ip": "127.0.0.1",
 	"luta_net": false, "oponente_peer": 0, "input_remoto": {}, "snap_t": 0.0, "proj_nos": []}
@@ -259,6 +268,10 @@ class Lutador:
 	var entrada_dur := 1.0
 	var entrada_p := 0.0
 	var entrada_frase_feita := false
+	var relogio := 0.0          # v3.7: relógio da animação detalhada
+	var pose_desde := 0.0
+	var falando_t := 0.0        # >0 = animação de falar (boca/gesto)
+	var hurt_forte := false
 	var frame_w := 192.0
 	var frame_h := 256.0
 	var folha_nova := true
@@ -273,13 +286,51 @@ class Lutador:
 	var estrelas: Label
 	var circulo: Node2D
 	func set_pose(p: int) -> void:
-		pose = p
+		if p != pose:
+			pose = p
+			pose_desde = relogio
+		atualizar_quadro()
+	## v3.7: pose semântica (0-20) -> frame detalhado da folha de 42 frames
+	## (mapa em tools/gerar_sprites_v37.py).
+	func atualizar_quadro() -> void:
 		if not sprite:
 			return
-		var idx := p
-		if not folha_nova:
-			# folha antiga de 8 poses: 0 idle, 1-2 andar, 3 pulo, 4 atk, 5 cast, 6 hurt, 7 ko
-			idx = [0, 0, 1, 2, 1, 2, 3, 1, 4, 4, 4, 4, 5, 5, 0, 6, 7, 5, 5][clampi(p, 0, 18)]
+		var t := relogio - pose_desde
+		var idx := 0
+		match pose:
+			0, 1:  # idle respirando (ou falando)
+				idx = 40 + int(relogio / 0.19) % 2 if falando_t > 0 else int(relogio / 0.24) % 4
+			2, 3, 4, 5:  # andar, 6 frames
+				idx = 4 + int(andar_t / 0.095) % 6
+			6:  # pulo: subindo / caindo
+				idx = 12 if vy < 40.0 else 13
+			7:  # dash
+				idx = 10 + int(relogio / 0.09) % 2
+			8, 9, 10:  # cadeia de leves: passo atual, preparação -> golpe
+				idx = 14 + clampi(passo_combo, 0, 4) * 2 + (1 if t > 0.07 else 0)
+			11:  # pesado (ou finalizador do combo, passo 5)
+				if passo_combo >= 4 and janela_combo_t > 0:
+					idx = 22 + (1 if t > 0.08 else 0)
+				else:
+					idx = 24 + (1 if t > 0.13 else 0)
+			12:  # especial/conjuração
+				idx = 26 + (1 if t > 0.14 else 0)
+			13:  # ultimate
+				idx = 28 + (1 if t > 0.5 else 0)
+			14:  # defesa / defesa perfeita
+				idx = 31 if defesa_tempo <= 0.16 else 30
+			15:  # apanhando leve/forte
+				idx = 33 if hurt_forte or absf(vx) > 430.0 else 32
+			16:  # caído / K.O.
+				idx = 36 if not vivo or hp <= 0 else 34
+			17:  # vitória
+				idx = 37 + int(relogio / 0.34) % 2
+			18:  # entrada (ou falando)
+				idx = 40 + int(relogio / 0.19) % 2 if falando_t > 0 else 39
+			19:  # levantando
+				idx = 35
+			20:  # falando
+				idx = 40 + int(relogio / 0.19) % 2
 		sprite.region_rect = Rect2(idx * frame_w, 0, frame_w, frame_h)
 		sprite.flip_h = dir < 0
 
@@ -606,7 +657,7 @@ func icone_para_texto(texto: String) -> String:
 		return "globo"
 	if "ADMIN" in t or "DESENVOLVEDOR" in t:
 		return "chave_inglesa"
-	if "HISTÓRIA" in t or "CAPÍTULO" in t or "CAPITULO" in t:
+	if "CODEX" in t or "HISTÓRIA" in t or "CAPÍTULO" in t or "CAPITULO" in t:
 		return "livro"
 	if "SOBREVIV" in t or "REVANCHE" in t:
 		return "infinito"
@@ -634,7 +685,7 @@ func icone_para_texto(texto: String) -> String:
 
 func texto_sem_emoji(texto: String) -> String:
 	var t := texto
-	for e in ["⚔️", "⚔", "📖", "♾️", "♾", "🏆", "🎯", "🛒", "⚙️", "⚙", "🌐", "🛠️", "🛠",
+	for e in ["⚔️", "⚔", "📖", "♾️", "♾", "🏆", "🎯", "🛒", "⚙️", "⚙", "🌐", "🛠️", "🛠", "💬", "🗡️", "🗡",
 			"⬅", "▶", "◀", "⏩", "🔁", "🎚", "🔒", "🪙", "👑", "💀", "⏸", "🏠", "➡", "✨", "🔮", "⚡"]:
 		t = t.replace(e, "")
 	return t.strip_edges()
@@ -876,7 +927,7 @@ func retrato_emoldurado(id: String, pos: Vector2, tam: float, cor_borda := Color
 func sprite_ui(id: String, pos: Vector2, altura: float, virado := false, pai: Node = null) -> TextureRect:
 	var folha := tex("res://assets/sprites/" + id + ".png")
 	var nova := folha.get_width() >= 3000
-	var fw := folha.get_width() / (19.0 if nova else 8.0)
+	var fw := 192.0  # v3.7: folha de 42 frames de 192x256
 	var fh := float(folha.get_height())
 	var atlas := AtlasTexture.new()
 	atlas.atlas = folha
@@ -944,7 +995,7 @@ func stats_personagem(id: String, pos: Vector2, largura := 250.0) -> void:
 
 func feiticos_texto(id: String) -> String:
 	var d: Array = Dados.LUTADORES[id]
-	return "✨ Z (30 mana): %s\n🔮 Z+ (45 mana): %s\n⚡ ULTIMATE: %s" % [d[8], d[9], d[10]]
+	return "✨ Z (28 mana): %s\n🔮 Z+ (42 mana): %s\n⚡ ULTIMATE: %s" % [d[8], d[9], d[10]]
 
 # ---------- menu ----------
 func mostrar_menu() -> void:
@@ -960,7 +1011,7 @@ func mostrar_menu() -> void:
 	sprite_ui("harry", Vector2(28, 300), 380)
 	sprite_ui("hermione", Vector2(215, 420), 260)
 	sprite_ui("voldemort", Vector2(968, 300), 380, true)
-	sprite_ui("dumbledore", Vector2(812, 420), 260, true)
+	sprite_ui("arthur", Vector2(812, 420), 260, true)  # o Rei e sua Excalibur
 	# logo animado (pulso + brilho + sombra roxa deslocada, cores vivas)
 	var logo_fundo := rotulo("SUMARIUS 2D", 92, Color(0.16, 0.05, 0.34, 0.95), Vector2(190, 36), null, 900)
 	logo_fundo.size = Vector2(900, 115)
@@ -1000,37 +1051,43 @@ func mostrar_menu() -> void:
 	rot_moedas.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	var rot_vit := rotulo("%d VITÓRIAS" % int(save.vitorias), 23, Color(1, 0.9, 0.55), Vector2(688, 184))
 	rot_vit.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(412, 230, 456, 80), func() -> void:
+	rotulo("— MODOS DE JOGO —", 19, Color(0.92, 0.88, 1, 0.95), Vector2(412, 222), null, 456)
+	var batalha := botao("⚔️  IR PARA A BATALHA", Rect2(412, 248, 456, 74), func() -> void:
 		modo_sel = "livre"
 		mostrar_selecao(), Color(0.78, 0.16, 0.12, 0.98), 36)
 	var tw2 := batalha.create_tween().set_loops()
 	tw2.tween_property(batalha, "scale", Vector2.ONE * 1.03, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw2.tween_property(batalha, "scale", Vector2.ONE, 0.7).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	# grade organizada 2x3: jogar / colecionar+aprender
 	var modos := [
 		["📖 HISTÓRIA", "historia"], ["♾️ SOBREVIVÊNCIA", "sobrevivencia"],
 		["🏆 TORNEIO", "torneio"], ["🎯 TREINO", "treino"],
-		["🛒 LOJA", "loja"], ["⚙️ CONFIGURAÇÕES", "config"],
+		["🛒 LOJA", "loja"], ["📖 CODEX", "codex"],
 	]
 	var cores_modos := [Color(0.2, 0.34, 0.78, 0.97), Color(0.5, 0.2, 0.72, 0.97),
 		Color(0.78, 0.52, 0.08, 0.97), Color(0.14, 0.52, 0.3, 0.97),
-		Color(0.72, 0.44, 0.1, 0.97), Color(0.3, 0.32, 0.42, 0.97)]
+		Color(0.72, 0.44, 0.1, 0.97), Color(0.16, 0.44, 0.52, 0.97)]
 	for i in modos.size():
 		var m: Array = modos[i]
 		var col := i % 2
 		var lin := i / 2
-		botao(m[0], Rect2(412 + col * 234, 322 + lin * 76, 222, 64), func() -> void:
+		var b_modo := botao(m[0], Rect2(412 + col * 234, 330 + lin * 66, 222, 58), func() -> void:
 			modo_sel = m[1]
 			if m[1] == "loja":
 				mostrar_loja()
-			elif m[1] == "config":
-				mostrar_config()
+			elif m[1] == "codex":
+				mostrar_codex()
 			elif m[1] == "historia":
 				mostrar_historia()
 			else:
 				mostrar_selecao(), cores_modos[i], 19 if m[0].length() > 15 else 23)
-	botao("🌐 TORNEIO MULTIPLAYER", Rect2(412, 552, 456, 52), func() -> void: mostrar_mp(), Color(0.08, 0.5, 0.52, 0.97), 24)
+		if m[1] == "codex":
+			b_modo.name = "BotaoCodex"
+	# linha de sistema: multiplayer + configurações lado a lado
+	botao("🌐 MULTIPLAYER", Rect2(412, 532, 222, 54), func() -> void: mostrar_mp(), Color(0.08, 0.5, 0.52, 0.97), 21)
+	botao("⚙️ CONFIGURAÇÕES", Rect2(646, 532, 222, 54), func() -> void: mostrar_config(), Color(0.3, 0.32, 0.42, 0.97), 19)
 	# v3.3: botão ADMIN grande e visível já na tela inicial (funções atrás da senha)
-	var admin_btn := botao("🛠️ ADMIN", Rect2(412, 614, 456, 60), func() -> void: abrir_login_dev(), Color(0.8, 0.13, 0.1, 0.98), 29)
+	var admin_btn := botao("🛠️ ADMIN", Rect2(412, 596, 456, 58), func() -> void: abrir_login_dev(), Color(0.8, 0.13, 0.1, 0.98), 28)
 	admin_btn.name = "BotaoAdmin"
 	var tw_admin := admin_btn.create_tween().set_loops()
 	tw_admin.tween_property(admin_btn, "scale", Vector2.ONE * 1.025, 0.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
@@ -1047,7 +1104,7 @@ func mostrar_menu() -> void:
 	# v3.6: Excalibur flutuando no menu; tocar nela = ela se apresenta
 	if bool(save.get("excalibur_desbloqueada", true)):
 		excalibur_ui(Vector2(16, 58), 205)
-		rotulo("🗡️ EXCALIBUR", 18, Color(1, 0.88, 0.5), Vector2(16, 24), null, 205)
+		rotulo("🗡️ EXCALIBUR — só do Rei Arthur", 17, Color(1, 0.88, 0.5), Vector2(16, 24), null, 300)
 		var tocar_espada := Button.new()
 		tocar_espada.position = Vector2(16, 52)
 		tocar_espada.size = Vector2(205, 225)
@@ -1155,19 +1212,17 @@ func mostrar_selecao() -> void:
 	var tw := lutar.create_tween().set_loops()
 	tw.tween_property(lutar, "scale", Vector2.ONE * 1.03, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	tw.tween_property(lutar, "scale", Vector2.ONE, 0.65).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	var exc_ativa := bool(save.get("excalibur_ativa", true)) and bool(save.get("excalibur_desbloqueada", true))
-	var exc_btn := botao("🗡️ EXCALIBUR: %s" % ("LIGADA" if exc_ativa else "DESLIGADA"),
+	var dlg_ativos := bool(save.get("dialogos", true))
+	var dlg_btn := botao("💬 DIÁLOGOS: %s" % ("LIGADOS" if dlg_ativos else "DESLIGADOS"),
 		Rect2(22, 612, 330, 60), func() -> void:
-			save.excalibur_ativa = not bool(save.get("excalibur_ativa", true))
-			save.excalibur_desbloqueada = true
+			save.dialogos = not bool(save.get("dialogos", true))
 			salvar()
-			if bool(save.excalibur_ativa):
-				falar_id("excalibur", "despertar")
 			mostrar_selecao(),
-		Color(0.62, 0.44, 0.08, 0.98) if exc_ativa else Color(0.3, 0.28, 0.38, 0.95), 24)
-	exc_btn.name = "BotaoExcalibur"
+		Color(0.16, 0.44, 0.52, 0.98) if dlg_ativos else Color(0.3, 0.28, 0.38, 0.95), 23)
+	dlg_btn.name = "BotaoDialogos"
 	excalibur_ui(Vector2(362, 596), 92)
-	rotulo("Toque num bruxo para ver e escolher. Cadeado = Loja.", 17, Color(0.92, 0.92, 1), Vector2(30, 680))
+	rotulo("Toque num bruxo para escolher. Cadeado = Loja. 🗡️ Excalibur: só do Rei Arthur.",
+		16, Color(0.92, 0.92, 1), Vector2(30, 682), null, 560).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 
 func preview_personagem(id: String, pos: Vector2, na_selecao: bool) -> void:
 	var d: Array = Dados.LUTADORES[id]
@@ -1186,8 +1241,11 @@ func preview_personagem(id: String, pos: Vector2, na_selecao: bool) -> void:
 		spr.modulate = Color(0.45, 0.45, 0.55)
 	var nx := pos.x + 248.0
 	rotulo(d[0], 36, Color(1, 0.88, 0.45), Vector2(nx, pos.y), null, 380)
-	stats_personagem(id, Vector2(nx, pos.y + 58), 238.0)
-	var feit := rotulo(feiticos_texto(id), 21, Color(0.94, 0.94, 1), Vector2(nx, pos.y + 204), null, 390)
+	var tit := rotulo("✦ " + Dados.TITULOS.get(id, ""), 19, Color(0.85, 0.92, 1),
+		Vector2(nx, pos.y + 46), null, 390)
+	tit.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	stats_personagem(id, Vector2(nx, pos.y + 78), 238.0)
+	var feit := rotulo(feiticos_texto(id), 21, Color(0.94, 0.94, 1), Vector2(nx, pos.y + 224), null, 390)
 	feit.size = Vector2(390, 118)
 	feit.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	if na_selecao and not desbloqueado(id):
@@ -1242,8 +1300,9 @@ func popup_dificuldade() -> void:
 
 func grade_personagens(area: Rect2, foco: String, ao_clicar: Callable) -> void:
 	var cols := 5
+	var linhas := int(ceil(float(Dados.ORDEM.size()) / cols))  # 26 lutadores
 	var cw := area.size.x / cols
-	var ch := area.size.y / 5.0
+	var ch := area.size.y / float(linhas)
 	for i in Dados.ORDEM.size():
 		var id: String = Dados.ORDEM[i]
 		var dados: Array = Dados.LUTADORES[id]
@@ -1264,7 +1323,7 @@ func grade_personagens(area: Rect2, foco: String, ao_clicar: Callable) -> void:
 			rotulo("🔒%d" % int(dados[6]), 16, Color(1, 0.85, 0.4), Vector2(0, ch - 66), b, cw - 6)
 		if sel:
 			rotulo("★ TIME", 14, Color(0.55, 1, 0.6), Vector2(0, 5), b, cw - 6)
-		var nome_curto: String = "Harry ★" if id == "harry_mestre" else String(dados[0]).split(" ")[0]
+		var nome_curto: String = "Harry ★" if id == "harry_mestre" else ("Arthur 👑" if id == "arthur" else String(dados[0]).split(" ")[0])
 		rotulo(nome_curto, 15, Color.WHITE, Vector2(0, ch - 38), b, cw - 6)
 
 func oponente_aleatorio(excluir: Array) -> String:
@@ -1328,21 +1387,17 @@ func mostrar_loja() -> void:
 	# v3.6: card da Excalibur na loja (ela já escolheu o portador: sem preço)
 	painel(Rect2(600, 498, 658, 106), Color(0.1, 0.08, 0.24, 0.94))
 	excalibur_ui(Vector2(606, 490), 118)
-	rotulo("🗡️ EXCALIBUR — a lâmina que escolhe reis", 23, Color(1, 0.88, 0.5), Vector2(712, 506))
-	var exc_desc := rotulo("Espada viva, nobre e orgulhosa. Flutua ao seu lado, corta junto e fala com você. “Eu sou Excalibur. E eu escolhi você.”",
-		17, Color(0.94, 0.94, 1), Vector2(712, 538), null, 330)
+	rotulo("🗡️ EXCALIBUR — exclusiva do Rei Arthur", 23, Color(1, 0.88, 0.5), Vector2(712, 506))
+	var exc_desc := rotulo("Espada viva e insuportavelmente superior a outras armas. Só o Rei Arthur a empunha. “Eu sou Excalibur. E eu escolhi você.”",
+		16, Color(0.94, 0.94, 1), Vector2(712, 536), null, 330)
 	exc_desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	exc_desc.size = Vector2(330, 62)
-	var exc_loja_ativa := bool(save.get("excalibur_ativa", true))
-	botao("🗡️ %s" % ("DESATIVAR" if exc_loja_ativa else "ATIVAR"), Rect2(1058, 522, 186, 58),
+	botao("👑 VER O ARTHUR", Rect2(1058, 522, 186, 58),
 		func() -> void:
-			save.excalibur_ativa = not bool(save.get("excalibur_ativa", true))
-			save.excalibur_desbloqueada = true
-			salvar()
-			if bool(save.excalibur_ativa):
-				falar_id("excalibur", "despertar")
+			foco_loja = "arthur"
+			falar_id("excalibur", "despertar")
 			mostrar_loja(),
-		Color(0.62, 0.44, 0.08, 0.98) if exc_loja_ativa else Color(0.2, 0.45, 0.2, 0.97), 22)
+		Color(0.62, 0.44, 0.08, 0.98), 21)
 	var dica := rotulo("Venha lutar para ganhar moedas e desbloquear todos!", 21, Color.WHITE, Vector2(600, 632), null, 320)
 	dica.size = Vector2(320, 66)
 	rotulo("Toque num bruxo para ver o destaque, stats e feitiços.", 20, Color(0.92, 0.92, 1), Vector2(30, 650))
@@ -1405,9 +1460,140 @@ func mostrar_config() -> void:
 		falar_id("harry", "especial"))
 	estilizar_slider(sv)
 	conteudo_ui.add_child(sv)
+	var dlg_cfg := bool(save.get("dialogos", true))
+	botao("💬 DIÁLOGOS ANTES DA LUTA: %s" % ("LIGADOS" if dlg_cfg else "DESLIGADOS"),
+		Rect2(386, 486, 508, 52), func() -> void:
+			save.dialogos = not bool(save.get("dialogos", true))
+			salvar()
+			mostrar_config(),
+		Color(0.16, 0.44, 0.52, 0.97) if dlg_cfg else Color(0.3, 0.28, 0.38, 0.95), 21)
 	var ajuda := rotulo("CONTROLES: ◀▶ mover (2 toques = dash/perseguição) • ⬆ pulo duplo • 👊 combo ×5 (segurar = sopro) • 💥 pesado quebra defesa • 🛡+👊 agarrão • direção+🛡 teleporte • 🛡 no instante certo = defesa perfeita • Z especial (segurar = rajada, ⬆+Z = especial 2) • Z⚡ ultimate • 🔋 carregar mana. Lista completa na pausa ⏸ da luta.", 16, Color(0.9, 0.9, 1), Vector2(386, 488), null, 508)
-	ajuda.size = Vector2(508, 70)
-	botao("⬅ Voltar", Rect2(520, 566, 240, 64), func() -> void: mostrar_menu())
+	ajuda.position = Vector2(386, 546)
+	ajuda.size = Vector2(508, 62)
+	botao("⬅ Voltar", Rect2(520, 612, 240, 56), func() -> void: mostrar_menu())
+
+
+# ---------- v3.7: CODEX (enciclopédia detalhada) ----------
+func mostrar_codex() -> void:
+	limpar()
+	tela = "codex"
+	fundo_tela("salao", 0.32)
+	titulo_tela("📖 CODEX — ENCICLOPÉDIA DO SUMARIUS", Rect2(18, 8, 760, 62), 36)
+	botao("⬅ Menu", Rect2(1120, 12, 135, 52), func() -> void: mostrar_menu(),
+		Color(0.16, 0.12, 0.36, 0.95), 22)
+	# abas organizadas
+	var abas := [["⚔️ LUTADORES", "lutador"], ["🗡️ EXCALIBUR", "excalibur"],
+		["🏟 CENÁRIOS", "cenarios"], ["✨ GOLPES", "golpes"]]
+	for i in abas.size():
+		var aba: Array = abas[i]
+		var ativa: bool = codex_pagina == aba[1]
+		var b_aba := botao(aba[0], Rect2(22 + i * 262, 82, 250, 54), func() -> void:
+			codex_pagina = aba[1]
+			mostrar_codex(),
+			Color(0.62, 0.44, 0.08, 0.98) if ativa else Color(0.16, 0.12, 0.36, 0.95), 22)
+		b_aba.name = "CodexAba_" + String(aba[1])
+	match codex_pagina:
+		"excalibur":
+			_codex_excalibur()
+		"cenarios":
+			_codex_cenarios()
+		"golpes":
+			_codex_golpes()
+		_:
+			_codex_lutador()
+
+func _texto_codex(texto: String, pos: Vector2, largura: float, fonte := 20,
+		cor := Color(0.95, 0.94, 1)) -> Label:
+	var l := rotulo(texto, fonte, cor, pos, null, largura)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.size = Vector2(largura, fonte * 6.0)
+	return l
+
+func _codex_lutador() -> void:
+	if not codex_foco in Dados.LUTADORES:
+		codex_foco = "arthur"
+	grade_personagens(Rect2(22, 150, 470, 522), codex_foco, func(id: String) -> void:
+		codex_foco = id
+		mostrar_codex())
+	var id := codex_foco
+	var d: Array = Dados.LUTADORES[id]
+	var cx: Array = Dados.CODEX[id]
+	painel(Rect2(510, 150, 748, 522))
+	brilho_ui(Vector2(524, 164), 300, Color(d[7].r, d[7].g, d[7].b, 0.4))
+	retrato_emoldurado(id, Vector2(532, 164), 164, Color(0.95, 0.78, 0.38))
+	sprite_ui(id, Vector2(532, 342), 238)
+	rotulo(d[0], 38, Color(1, 0.88, 0.45), Vector2(724, 160), null, 506)
+	_texto_codex("✦ " + Dados.TITULOS.get(id, ""), Vector2(724, 208), 506, 21,
+		Color(0.85, 0.92, 1))
+	_texto_codex(cx[0], Vector2(724, 238), 506, 19)
+	barra_stat(Vector2(724, 344), "PODER", float(d[3]) / 80.0, Color(0.95, 0.45, 0.3), 320.0)
+	barra_stat(Vector2(724, 372), "VIDA", float(d[1]) / 850.0, Color(0.4, 0.9, 0.45), 320.0)
+	barra_stat(Vector2(724, 400), "MAGIA", float(d[4]) / 100.0, Color(0.45, 0.65, 1.0), 320.0)
+	barra_stat(Vector2(724, 428), "VELOC.", (float(d[2]) - 230.0) / 200.0, Color(0.95, 0.85, 0.35), 320.0)
+	_texto_codex("✨ Z — %s: %s\n🔮 Z+ — %s: %s\n⚡ ULTIMATE — %s: %s" %
+		[d[8], cx[1], d[9], cx[2], d[10], cx[3]], Vector2(724, 474), 506, 16)
+	_texto_codex("🗣 “%s”  ⚔ Rivalidades: %s" %
+		[frase(id, 0), cx[4]], Vector2(714, 624), 516, 15,
+		Color(1, 0.92, 0.7))
+	if id == "arthur":
+		botao("🗡️ PÁGINA DA EXCALIBUR", Rect2(532, 592, 300, 52), func() -> void:
+			codex_pagina = "excalibur"
+			mostrar_codex(), Color(0.62, 0.44, 0.08, 0.98), 19)
+
+func _codex_excalibur() -> void:
+	painel(Rect2(120, 150, 1040, 522))
+	brilho_ui(Vector2(150, 190), 380, Color(1, 0.85, 0.4, 0.45))
+	excalibur_ui(Vector2(196, 196), 330)
+	rotulo("🗡️ EXCALIBUR", 44, Color(1, 0.88, 0.5), Vector2(540, 176), null, 580)
+	_texto_codex("A lâmina que escolhe reis — exclusiva do Rei Arthur",
+		Vector2(540, 230), 580, 22, Color(0.85, 0.92, 1))
+	_texto_codex(Dados.EXCALIBUR_CODEX, Vector2(528, 256), 604, 17)
+	botao("🗣 OUVIR A EXCALIBUR", Rect2(540, 614, 300, 50), func() -> void:
+		falar_id("excalibur", "apresentacao"), Color(0.62, 0.44, 0.08, 0.98), 21)
+	botao("👑 PÁGINA DO REI ARTHUR", Rect2(856, 614, 300, 50), func() -> void:
+		codex_foco = "arthur"
+		codex_pagina = "lutador"
+		mostrar_codex(), Color(0.5, 0.16, 0.14, 0.98), 20)
+
+func _codex_cenarios() -> void:
+	painel(Rect2(60, 150, 1160, 522))
+	var cids := Dados.CENARIOS.keys()
+	for i in cids.size():
+		var cid: String = cids[i]
+		var col := i % 2
+		var lin := i / 2
+		var x := 92.0 + col * 578.0
+		var y := 172.0 + lin * 124.0
+		var tb := TextureButton.new()
+		tb.texture_normal = tex("res://assets/stages/" + cid + ".png")
+		tb.ignore_texture_size = true
+		tb.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_COVERED
+		tb.position = Vector2(x, y)
+		tb.size = Vector2(196, 104)
+		tb.pressed.connect(func() -> void:
+			cenario_sel = cid
+			tocar("clique", 0.7)
+			anunciar("🏟 %s escolhido!" % Dados.CENARIOS[cid], Color(1, 0.9, 0.55)))
+		conteudo_ui.add_child(tb)
+		_texto_codex("🏟 " + Dados.CENARIOS[cid], Vector2(x + 212, y + 2), 340, 23,
+			Color(1, 0.88, 0.45))
+		_texto_codex(Dados.CENARIOS_DESC[cid], Vector2(x + 212, y + 36), 344, 19)
+	rotulo("Toque num cenário para escolhê-lo para a próxima batalha.", 19,
+		Color(0.92, 0.92, 1), Vector2(340, 676), null, 600)
+
+func _codex_golpes() -> void:
+	painel(Rect2(60, 150, 1160, 522))
+	_texto_codex("👊 Combo ×5 (5º lança) • 💥 Pesado quebra defesa • 🛡+👊 Agarrão • Direção+🛡 Teleporte • 🛡 no instante certo = Defesa Perfeita • 2 toques = Dash/Perseguição • Segurar 👊 = Sopro • Z = Especial 1 • ⬆+Z = Especial 2 • Segurar Z = Rajada • Z⚡ = Ultimate (dá para esquivar) • 🔋 Carregar mana",
+		Vector2(92, 164), 1096, 18, Color(1, 0.92, 0.7))
+	for i in Dados.ORDEM.size():
+		var id: String = Dados.ORDEM[i]
+		var d: Array = Dados.LUTADORES[id]
+		var col := 0 if i < 13 else 1
+		var lin := i % 13
+		var nome_curto: String = "Arthur 👑" if id == "arthur" else String(d[0]).split(" ")[0]
+		_texto_codex("%s: %s • %s • ⚡ %s" % [nome_curto, d[8], d[9], d[10]],
+			Vector2(92 + col * 578, 262 + lin * 30), 566, 16)
 
 func mostrar_historia() -> void:
 	limpar()
@@ -1452,8 +1638,12 @@ func mostrar_cutscene(falas: Array, ao_fim: Callable, indice := 0) -> void:
 	tw.tween_property(retr, "scale", Vector2.ONE, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_property(retr, "modulate:a", 1.0, 0.25)
 	painel(Rect2(90, 515, 1100, 175))
-	rotulo(Dados.LUTADORES[quem][0], 30, Color(1, 0.85, 0.4), Vector2(130, 530))
-	rotulo(fala[1], 30, Color.WHITE, Vector2(130, 575), null, 1020)
+	rotulo("%s — %s" % [Dados.LUTADORES[quem][0], Dados.TITULOS.get(quem, "")],
+		30, Color(1, 0.85, 0.4), Vector2(130, 530))
+	var texto_fala := rotulo(fala[1], 30, Color.WHITE, Vector2(130, 575), null, 1020)
+	texto_fala.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	if fala.size() > 2:
+		falar_id(quem, String(fala[2]))
 	botao("Continuar ▶", Rect2(980, 618, 190, 55), func() -> void:
 		mostrar_cutscene(falas, ao_fim, indice + 1), Color(0.62, 0.4, 0.1, 0.97), 22)
 	botao("Pular ⏩", Rect2(90, 36, 170, 52), func() -> void: ao_fim.call(), Color(0.2, 0.16, 0.44, 0.92), 20)
@@ -1485,8 +1675,8 @@ func criar_lutador(id: String, lado: int, x: float) -> Lutador:
 	l.sprite = Sprite2D.new()
 	l.sprite.texture = tex("res://assets/sprites/" + id + ".png")
 	l.sprite.region_enabled = true
-	l.folha_nova = l.sprite.texture.get_width() >= 3000
-	l.frame_w = l.sprite.texture.get_width() / (19.0 if l.folha_nova else 8.0)
+	l.folha_nova = true
+	l.frame_w = 192.0  # v3.7: 42 frames de 192x256
 	l.frame_h = float(l.sprite.texture.get_height())
 	l.escala_sprite = ALTURA_LUTADOR / l.frame_h * l.escala
 	l.sprite.scale = Vector2.ONE * l.escala_sprite
@@ -1675,6 +1865,7 @@ func iniciar_luta() -> void:
 	assist_t = [5.0, 7.0]
 	ko_por_tempo = false
 	criar_hud()
+	dialogo_feito = false
 	excaliburs = [null, null]
 	if cfg_luta.modo == "treino":
 		criar_excalibur(0)
@@ -1779,11 +1970,13 @@ func preparar_entrada(l: Lutador, atraso: float, dur: float) -> void:
 			l.entrada_de = Vector2(arena_min() - 170.0 if l.lado == 0 else arena_max() + 170.0, 300.0)
 		"salto":
 			l.entrada_de = Vector2(l.entrada_para.x + (240.0 if l.lado == 0 else -240.0), -260.0)
+		"excalibur":  # Arthur surge num portal de luz, Excalibur voando até ele
+			l.entrada_de = l.entrada_para
 		_:
 			l.entrada_de = l.entrada_para
 	l.position = l.entrada_de
 	l.set_pose(18)
-	l.sprite.modulate.a = 0.0 if l.entrada_tipo == "aparatar" else 1.0
+	l.sprite.modulate.a = 0.0 if l.entrada_tipo in ["aparatar", "excalibur"] else 1.0
 
 func atualizar_entrada(delta: float) -> void:
 	entrada_t += delta
@@ -1799,6 +1992,17 @@ func atualizar_entrada(delta: float) -> void:
 			continue
 		var suave: float = 1.0 - pow(1.0 - p, 2.0)
 		match l.entrada_tipo:
+			"excalibur":
+				l.position = l.entrada_para
+				l.sprite.modulate.a = clampf(p * 1.7, 0.0, 1.0)
+				l.sprite.modulate = Color(1.3, 1.18, 0.85, l.sprite.modulate.a)
+				if rng.randf() < delta * 60.0:
+					particulas(l.position + Vector2(rng.randf_range(-56, 56), rng.randf_range(-230, -8)),
+						Color(1, 0.88, 0.5), 4, 200)
+				if p > 0.45 and not l.get_meta("portal_feito", false):
+					l.set_meta("portal_feito", true)
+					anel_choque(l.position + Vector2(0, -128), Color(1, 0.9, 0.55), 150.0)
+					tocar("circulo_magico", 0.7)
 			"aparatar":
 				l.position = l.entrada_para
 				l.sprite.modulate.a = clampf(p * 1.6, 0.0, 1.0)
@@ -1847,11 +2051,105 @@ func atualizar_entrada(delta: float) -> void:
 			tocar("dash" if l.entrada_tipo in ["vassoura", "fumaca_negra"] else "feitico", 0.65)
 			falar(l, "entrada", frase(l.id, 0))
 	if estado_luta == "entrada" and todos and entrada_fase == 0 and entrada_t > 1.8:
-		entrada_fase = 1
-		estado_luta = "prontos"
-		entrada_t = 0.0
-		anunciar("PRONTOS...", Color(1, 0.92, 0.6), true)
-		tocar("carregar", 0.8)
+		if bool(save.get("dialogos", true)) and not dialogo_feito \
+				and String(cfg_luta.get("modo", "")) not in ["treino", "mp_net"]:
+			dialogo_feito = true
+			comecar_dialogo()
+		else:
+			comecar_prontos()
+
+func comecar_prontos() -> void:
+	entrada_fase = 1
+	estado_luta = "prontos"
+	entrada_t = 0.0
+	anunciar("PRONTOS...", Color(1, 0.92, 0.6), true)
+	tocar("carregar", 0.8)
+
+# ---------- v3.7: diálogo em turnos antes da luta ----------
+## Os dois lutadores conversam (2-4 falas alternadas, balão + voz +
+## animação de falar). Rivalidades têm falas próprias (Dados.DIALOGOS_RIVAIS);
+## os demais pares usam as provocações do Codex (DIALOGO_GENERICO).
+## Toque avança a fala; botão pula o diálogo inteiro.
+func montar_dialogo() -> Array:
+	var a: String = lutadores[0].id
+	var b: String = lutadores[1].id
+	for chave in [a + "|" + b, b + "|" + a]:
+		if Dados.DIALOGOS_RIVAIS.has(chave):
+			return Dados.DIALOGOS_RIVAIS[chave].duplicate()
+	var falas: Array = [[a, Dados.DIALOGO_GENERICO[a][0], "dialogo1"],
+		[b, Dados.DIALOGO_GENERICO[b][0], "dialogo1"]]
+	if a == "arthur" or b == "arthur":
+		# ela é CHATA com outras armas: interrompe diminuindo a do oponente
+		var oponente := b if a == "arthur" else a
+		falas.append(["excalibur",
+			"Isso aí? Um graveto com pretensão. Eu já cortei dragões, querido.",
+			"chata_varinha"])
+		falas.append([oponente, Dados.DIALOGO_GENERICO[oponente][1], "dialogo2"])
+	else:
+		falas.append([a, Dados.DIALOGO_GENERICO[a][1], "dialogo2"])
+	return falas
+
+func comecar_dialogo() -> void:
+	for l in lutadores:  # garante os dois visíveis e em pose de conversa
+		l.sprite.modulate = Color.WHITE
+		l.sprite.rotation = 0.0
+		l.sprite.scale = Vector2.ONE * l.escala_sprite
+		l.vassoura.visible = false
+	estado_luta = "dialogo"
+	dialogo_falas = montar_dialogo()
+	dialogo_idx = -1
+	dialogo_t = 0.0
+	dialogo_camada = Control.new()
+	dialogo_camada.set_anchors_preset(Control.PRESET_FULL_RECT)
+	conteudo_ui.add_child(dialogo_camada)
+	var avancar := Button.new()
+	avancar.set_anchors_preset(Control.PRESET_FULL_RECT)
+	avancar.modulate.a = 0.0
+	avancar.pressed.connect(func() -> void: proxima_fala_dialogo())
+	dialogo_camada.add_child(avancar)
+	rotulo("💬 toque para avançar", 19, Color(0.92, 0.92, 1, 0.9),
+		Vector2(24, 676), dialogo_camada, 300).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	var pular := botao("PULAR DIÁLOGO ⏩", Rect2(1010, 656, 246, 52),
+		func() -> void: fim_dialogo(), Color(0.2, 0.16, 0.44, 0.94), 21, dialogo_camada)
+	pular.name = "BotaoPularDialogo"
+	proxima_fala_dialogo()
+
+func proxima_fala_dialogo() -> void:
+	if estado_luta != "dialogo":
+		return
+	dialogo_idx += 1
+	if dialogo_idx >= dialogo_falas.size():
+		fim_dialogo()
+		return
+	var fala: Array = dialogo_falas[dialogo_idx]
+	var quem: String = fala[0]
+	dialogo_t = clampf(1.35 + String(fala[1]).length() * 0.032, 1.6, 2.9)
+	if quem == "excalibur":
+		var lado_exc := 0 if lutadores[0].id == "arthur" else 1
+		if excaliburs[lado_exc] != null:
+			balao_excalibur(excaliburs[lado_exc].no.position, String(fala[1]))
+		falar_id("excalibur", String(fala[2]))
+	else:
+		var l: Lutador = lutadores[0] if lutadores[0].id == quem else lutadores[1]
+		l.falando_t = dialogo_t
+		l.set_pose(20)
+		l.pose_t = dialogo_t
+		balao(l, String(fala[1]))
+		falar_id(quem, String(fala[2]))
+
+func atualizar_dialogo(delta: float) -> void:
+	for l in lutadores:
+		animar_idle(l, delta)
+	dialogo_t -= delta
+	if dialogo_t <= 0:
+		proxima_fala_dialogo()
+
+func fim_dialogo() -> void:
+	if dialogo_camada and is_instance_valid(dialogo_camada):
+		dialogo_camada.queue_free()
+	dialogo_camada = null
+	if estado_luta == "dialogo":
+		comecar_prontos()
 
 func ajustar_sombra(l: Lutador) -> void:
 	if not l.sombra:
@@ -1863,6 +2161,7 @@ func ajustar_sombra(l: Lutador) -> void:
 	l.sombra.color.a = 0.38 * f
 
 func balao(l: Lutador, texto: String) -> void:
+	l.falando_t = 1.9  # animação de falar enquanto o balão está na tela
 	var b := Label.new()
 	b.text = texto
 	b.add_theme_font_size_override("font_size", 23)
@@ -1897,15 +2196,39 @@ func anunciar(texto: String, cor := Color(1, 0.85, 0.4), grande := false) -> voi
 	tw.tween_property(anuncio, "scale", Vector2.ONE * 1.12, 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.tween_property(anuncio, "scale", Vector2.ONE, 0.14)
 
-# ---------- Excalibur: a lâmina que escolhe reis (v3.6) ----------
+# ---------- Excalibur: a lâmina que escolhe reis (v3.6/v3.7) ----------
 ## Espada viva e falante: flutua ao lado do portador, corta junto no
 ## finalizador/pesado, gira no parry, avança na perseguição e entra no
 ## ultimate. Personalidade e falas em assets/excalibur/personalidade.md.
+## v3.7: EXCLUSIVA do Rei Arthur — nenhum outro lutador a empunha, seja
+## jogador ou IA, em qualquer dificuldade.
 func excalibur_tem(lado: int) -> bool:
-	if lado == 0:
-		return bool(save.get("excalibur_desbloqueada", true)) and bool(save.get("excalibur_ativa", true))
-	# a IA ganha a dela nas dificuldades altas (Difícil/Lendário)
-	return int(cfg_luta.get("dificuldade", 1)) >= 2 and String(cfg_luta.get("modo", "")) != "treino"
+	return lutadores.size() > lado and lutadores[lado].id == "arthur"
+
+## Após troca de personagem (tag/banco), ela acompanha só se for o Arthur.
+func sincronizar_excalibur(lado: int) -> void:
+	if excalibur_tem(lado):
+		criar_excalibur(lado)
+	elif excaliburs[lado] != null:
+		if is_instance_valid(excaliburs[lado].no):
+			particulas(excaliburs[lado].no.position, Color(1, 0.88, 0.5), 22, 220)
+			excaliburs[lado].no.queue_free()
+		excaliburs[lado] = null
+
+## Fala de resultado dela, do lado em que o Arthur estiver.
+func excalibur_fala_resultado(atraso: float) -> void:
+	for lado in 2:
+		if excaliburs[lado] != null:
+			if lutadores[lado].vivo and lutadores[lado].hp > 0:
+				if rng.randf() < 0.5:
+					excalibur_agendar_fala(lado, atraso, "chata_comparando",
+						"Existem armas famosas. E existe eu. Não confundam as categorias.")
+				else:
+					excalibur_agendar_fala(lado, atraso, "vitoria",
+						"Como esperado. A lenda continua — com você.")
+			else:
+				excalibur_agendar_fala(lado, atraso, "derrota",
+					"Levante-se... um rei não termina assim. Eu espero.")
 
 func excalibur_ui(pos: Vector2, altura: float, pai: Node = null) -> TextureRect:
 	var folha := tex("res://assets/excalibur/folha_sprites.png")
@@ -1938,8 +2261,6 @@ func criar_excalibur(lado: int) -> void:
 	spr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	spr.scale = Vector2.ONE * 0.58  # ~223px: proporcional ao lutador (250px)
 	spr.z_index = 11
-	if lado == 1:
-		spr.modulate = Color(0.85, 0.74, 1.08)  # a dela, do lado inimigo, é violeta
 	spr.position = dono.position + Vector2(-dono.dir * 92, -185)
 	mundo.add_child(spr)
 	excaliburs[lado] = {"no": spr, "anim": "invocacao", "t": 0.0, "dur": 0.85,
@@ -1948,8 +2269,7 @@ func criar_excalibur(lado: int) -> void:
 	particulas(spr.position, Color(1, 0.85, 0.45), 26, 240)
 	anel_choque(spr.position, Color(1, 0.88, 0.5), 95.0)
 	tocar("circulo_magico", 0.55)
-	if lado == 0:
-		excalibur_falar(0, "despertar", "Eis-me, meu portador. Não me decepcione.", true)
+	excalibur_falar(lado, "despertar", "Eis-me, meu rei. Não me decepcione.", true)
 
 func excalibur_anim(lado: int, nome: String, dur: float) -> void:
 	var c = excaliburs[lado]
@@ -1971,7 +2291,10 @@ func excalibur_falar(lado: int, tipo: String, texto: String, prioridade := false
 		falar_id("excalibur", tipo)
 		var duracoes := {"despertar": 2.5, "batalha": 2.5, "corte": 0.6, "combo": 2.2,
 			"previsivel": 0.7, "dor": 2.2, "especial": 1.6, "ultimate": 2.0,
-			"vitoria": 2.6, "derrota": 2.5, "ociosa": 3.8, "ciume": 2.8}
+			"vitoria": 2.6, "derrota": 2.5, "ociosa": 3.8, "ciume": 2.8,
+			"chata_varinha": 3.2, "chata_brinquedo": 3.0, "chata_cortou": 2.8,
+			"chata_emburrada": 3.2, "chata_comparando": 3.2, "chata_elogio": 3.0,
+			"chata_graveto": 3.2}
 		c.voz_ate = tempo_global + float(duracoes.get(tipo, 1.6))
 	balao_excalibur(c.no.position, texto)
 
@@ -2014,7 +2337,11 @@ func excalibur_corte(l: Lutador, alvo: Lutador) -> void:
 		"dano": 9.0 + l.poder * 0.12}
 	excalibur_anim(l.lado, "corte", 0.48)
 	tocar("dash", 0.8)
-	if rng.randf() < 0.35:
+	var sorte_corte := rng.randf()
+	if sorte_corte < 0.18:
+		excalibur_falar(l.lado, "chata_cortou",
+			"Viu? É assim que uma arma de verdade trabalha. Anotem.")
+	elif sorte_corte < 0.45:
 		excalibur_falar(l.lado, "corte", "Corte limpo!")
 
 ## Defesa perfeita: ela gira e empurra quem atacou.
@@ -2086,15 +2413,19 @@ func atualizar_excalibur(delta: float) -> void:
 		spr.position = spr.position.lerp(destino, clampf(delta * velocidade, 0.0, 1.0))
 		spr.rotation = lerpf(spr.rotation, dono.dir * 0.07, clampf(delta * 8.0, 0.0, 1.0))
 		# ociosa: ela reclama se o portador ficar parado
-		if lado == 0 and estado_luta == "luta" and dono.vivo:
+		if dono.eh_jogador and estado_luta == "luta" and dono.vivo:
 			var parado: bool = absf(dono.vx) < 12.0 and dono.atk_cd <= 0.0 \
 				and dono.position.y >= CHAO - 1.0 and not dono.carregando \
 				and not dono.defendendo and dono.hurt_t <= 0.0
 			c.ocioso_t = float(c.ocioso_t) + delta if parado else 0.0
 			if float(c.ocioso_t) > 7.0:
 				c.ocioso_t = -9.0
-				excalibur_falar(0, "ociosa",
-					"Está me admirando ou vai me usar? Não tenho pressa. Tenho séculos.")
+				if rng.randf() < 0.5:
+					excalibur_falar(lado, "chata_emburrada",
+						"Não estou com ciúme. Estou decepcionada. É diferente. É pior.")
+				else:
+					excalibur_falar(lado, "ociosa",
+						"Está me admirando ou vai me usar? Não tenho pressa. Tenho séculos.")
 
 # ---------- HUD ----------
 func criar_hud() -> void:
@@ -2233,15 +2564,17 @@ func criar_controles() -> void:
 	# HUD limpo v3.2: só o essencial. Dash=2 toques na direção, sopro=segurar 👊
 	# ou ⬆+👊, rajada=segurar Z, especial 2=⬆+Z, trocar=tocar no banco (topo).
 	# centros no espaço de design; posicionar_controles ancora nas bordas reais
-	botao_touch("◀", Vector2(64, 642), 40, "esq", Color(0.12, 0.1, 0.3, 0.45))
-	botao_touch("▶", Vector2(158, 642), 40, "dir", Color(0.12, 0.1, 0.3, 0.45))
-	botao_touch("⬆", Vector2(111, 552), 36, "pulo", Color(0.12, 0.1, 0.3, 0.45))
-	botao_touch("👊", Vector2(1206, 634), 52, "atq", Color(0.62, 0.24, 0.14, 0.55))
-	botao_touch("💥", Vector2(1206, 522), 40, "pesado", Color(0.55, 0.3, 0.12, 0.5))
-	botao_touch("🛡️", Vector2(1108, 652), 38, "defesa", Color(0.16, 0.36, 0.5, 0.5))
-	botao_touch("Z", Vector2(1108, 548), 40, "esp", Color(0.38, 0.2, 0.62, 0.55))
-	botao_touch("Z⚡", Vector2(1018, 622), 42, "ult", Color(0.66, 0.44, 0.06, 0.55))
-	botao_touch("🔋", Vector2(1018, 522), 36, "carregar", Color(0.18, 0.42, 0.3, 0.5))
+	# v3.7: grupos lógicos — esquerda MOVER, direita grade 3x2 de LUTA
+	# (linha de cima: energia/especial/pesado; linha de baixo: ult/defesa/ataque)
+	botao_touch("◀", Vector2(66, 638), 42, "esq", Color(0.12, 0.1, 0.3, 0.45))
+	botao_touch("▶", Vector2(164, 638), 42, "dir", Color(0.12, 0.1, 0.3, 0.45))
+	botao_touch("⬆", Vector2(115, 546), 38, "pulo", Color(0.12, 0.1, 0.3, 0.45))
+	botao_touch("🔋", Vector2(1022, 530), 37, "carregar", Color(0.18, 0.42, 0.3, 0.5))
+	botao_touch("Z", Vector2(1115, 530), 42, "esp", Color(0.38, 0.2, 0.62, 0.55))
+	botao_touch("💥", Vector2(1208, 530), 42, "pesado", Color(0.55, 0.3, 0.12, 0.5))
+	botao_touch("Z⚡", Vector2(1022, 628), 44, "ult", Color(0.66, 0.44, 0.06, 0.55))
+	botao_touch("🛡️", Vector2(1115, 638), 40, "defesa", Color(0.16, 0.36, 0.5, 0.5))
+	botao_touch("👊", Vector2(1208, 628), 54, "atq", Color(0.62, 0.24, 0.14, 0.55))
 	posicionar_controles()
 
 func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor := Color(0.16, 0.12, 0.4, 0.85)) -> void:
@@ -2298,6 +2631,22 @@ func botao_touch(texto: String, centro: Vector2, raio: float, chave: String, cor
 	b.button_up.connect(func() -> void:
 		botoes[chave] = false
 		b.create_tween().tween_property(b, "scale", Vector2.ONE, 0.1))
+	# legenda pequena embaixo do ícone (clareza sem poluir)
+	var legendas := {"esq": "◀", "dir": "▶", "pulo": "PULO", "atq": "ATAQUE",
+		"pesado": "PESADO", "defesa": "DEFESA", "esp": "ESPECIAL",
+		"ult": "ULTIMATE", "carregar": "MANA"}
+	var legenda := Label.new()
+	legenda.text = legendas.get(chave, "")
+	legenda.add_theme_font_size_override("font_size", 13)
+	legenda.add_theme_color_override("font_color", Color(1, 0.97, 0.9, 0.92))
+	legenda.add_theme_color_override("font_outline_color", Color(0.04, 0.02, 0.09, 0.95))
+	legenda.add_theme_constant_override("outline_size", 5)
+	legenda.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	legenda.position = Vector2(-raio, raio * 2.0 - 24.0)
+	legenda.size = Vector2(raio * 2.0, 20)
+	legenda.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(legenda)
+	b.tooltip_text = legendas.get(chave, chave)
 	b.set_meta("centro_base", centro)
 	b.set_meta("raio", raio)
 	raiz_ui.add_child(b)
@@ -2472,9 +2821,7 @@ func _process(delta: float) -> void:
 			anim_ui.remove_at(i)
 			continue
 		a.t += delta
-		var pose := int(a.t / 0.48) % 2
-		if not a.nova:
-			pose = 0
+		var pose := int(a.t / 0.24) % 4  # idle respirando, 4 frames
 		a.atlas.region = Rect2(pose * a.fw, 0, a.fw, a.fh)
 		a.no.position.y = a.base_y + sin(tempo_global * 2.4 + a.fase) * 4.0
 	for i in range(excalibur_ui_anim.size() - 1, -1, -1):
@@ -2515,6 +2862,10 @@ func _process(delta: float) -> void:
 		H * 0.62 * (1.0 - cam_zoom)) + tremor
 	if anuncio and is_instance_valid(anuncio) and anuncio.modulate.a > 0 and estado_luta == "luta":
 		anuncio.modulate.a = maxf(0, anuncio.modulate.a - delta * 0.75)
+	for l in lutadores:
+		l.relogio += delta
+		l.falando_t = maxf(0.0, l.falando_t - delta)
+		l.atualizar_quadro()
 	atualizar_parallax()
 	atualizar_fantasmas(delta)
 	atualizar_flutuantes(delta)
@@ -2531,6 +2882,10 @@ func _process(delta: float) -> void:
 			atualizar_entrada(delta)
 			atualizar_hud(delta)
 			return
+		"dialogo":
+			atualizar_dialogo(delta)
+			atualizar_hud(delta)
+			return
 		"prontos":
 			entrada_t += delta
 			for l in lutadores:
@@ -2540,7 +2895,8 @@ func _process(delta: float) -> void:
 				entrada_t = 0.0
 				anunciar("⚔️ LUTEM! ⚔️", Color(1, 0.85, 0.4), true)
 				tocar("grito")
-				excalibur_falar(0, "batalha", "Que venham. Eu ja cortei coisas piores que isso.")
+				for lado_exc in 2:
+					excalibur_falar(lado_exc, "batalha", "Que venham. Eu já cortei coisas piores que isso.")
 				shake = maxf(shake, 4.0)
 			elif entrada_fase == 2 and entrada_t >= 0.45:
 				estado_luta = "luta"
@@ -2934,6 +3290,8 @@ func controlar(l: Lutador, alvo: Lutador, ent: Dictionary, delta: float) -> void
 	no_chao = l.position.y >= CHAO - 1
 	if l.caido_t > 0:
 		l.set_pose(16)
+	elif l.levantando_t > 0:
+		l.set_pose(19)
 	elif l.hurt_t > 0:
 		l.set_pose(15)
 	elif l.atordoado_t > 0:
@@ -3265,17 +3623,31 @@ func especial(l: Lutador, alvo: Lutador, idx: int) -> bool:
 	var nome_feitico: String = Dados.LUTADORES[l.id][8 + idx]
 	anunciar(nome_feitico + "!", l.cor.lightened(0.35))
 	falar(l, "especial")
-	if l.lado == 0 and excaliburs[0] != null:
-		var sorte := rng.randf()
-		if sorte < 0.16:
-			excalibur_falar(0, "ciume", "Outra arma? Veremos quem você chama quando o perigo chegar.")
-		elif sorte < 0.34:
-			excalibur_falar(0, "especial", "Luz da lâmina, guie meu fio!")
+	if excaliburs[l.lado] != null and rng.randf() < 0.4:
+		excalibur_falar(l.lado, "especial", "Luz da lâmina, guie meu fio!")
+	elif excaliburs[alvo.lado] != null and rng.randf() < 0.32:
+		# o oponente sacou a varinha e ela, claro, precisa diminuir
+		excalibur_falar(alvo.lado, "chata_brinquedo",
+			"Que fofo. Ele trouxe um brinquedo para enfrentar uma lenda.")
 	tocar("feitico" if idx == 0 else "feitico_pesado")
 	anel_choque(l.position + Vector2(l.dir * 74, -120 * l.escala), l.cor, 76.0)
 	return true
 
 func disparar_especial(l: Lutador, alvo: Lutador, idx: int) -> void:
+	if l.id == "arthur":
+		# Corte Sagrado: onda de luz larga; Julgamento do Rei: estocada que avança
+		if idx == 0:
+			excalibur_anim(l.lado, "corte", 0.5)
+			lancar_projetil(l, alvo, l.magia * 0.95, 820.0, 30.0,
+				Color(1, 0.88, 0.45), "Corte Sagrado", false, 1.7, "especial", "", "reto")
+		else:
+			excalibur_anim(l.lado, "estocada", 0.5)
+			l.position.x = clampf(l.position.x + l.dir * 190.0, arena_min(), arena_max())
+			particulas(l.position + Vector2(0, -110), Color(1, 0.88, 0.45), 30, 300)
+			anel_choque(l.position + Vector2(l.dir * 60, -118), Color(1, 0.9, 0.55), 96.0)
+			lancar_projetil(l, alvo, l.magia * 1.3, 980.0, 24.0,
+				Color(1, 0.92, 0.6), "Julgamento do Rei", false, 1.6, "especial", "", "persegue")
+		return
 	var cat := categoria_especial(l.id, idx)
 	var nome_feitico: String = Dados.LUTADORES[l.id][8 + idx]
 	match String(cat.tipo):
@@ -3674,6 +4046,7 @@ func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float
 		alvo.vx = atacante.dir * empurrao * 0.55
 	else:
 		alvo.hurt_t = 0.34 if forte else 0.29
+		alvo.hurt_forte = forte or contra or dano >= 42.0
 		alvo.set_pose(15)
 		alvo.pose_t = 0.3
 		alvo.vx = atacante.dir * empurrao
@@ -3712,8 +4085,8 @@ func aplicar_dano(alvo: Lutador, dano: float, atacante: Lutador, empurrao: float
 		combo[atacante.lado] += 1
 		if combo[atacante.lado] == 6:
 			excalibur_falar(atacante.lado, "combo", "Ótimo, meu rei. Continue assim.")
-		if alvo.lado == 0 and (forte or contra) and dano >= 38.0:
-			excalibur_falar(0, "dor", "Isso... foi um arranhão. Não se acostume.")
+		if (forte or contra) and dano >= 38.0:
+			excalibur_falar(alvo.lado, "dor", "Isso... foi um arranhão. Não se acostume.")
 		combo_t[atacante.lado] = 1.45
 		combo_dano[atacante.lado] += dano
 	flutuante(alvo.position + Vector2(-32, -214 * alvo.escala), "-%d" % int(dano),
@@ -3929,6 +4302,7 @@ func trocar(lado: int) -> void:
 	particulas(novo.position + Vector2(0, -104), novo.cor, 30, 300)
 	atual.queue_free()
 	lutadores[lado] = novo
+	sincronizar_excalibur(lado)
 	hp_atrasado[lado] = 1.0
 	anunciar("Vai, %s!" % novo.nome, Color(0.85, 0.95, 1))
 	tocar("dash")
@@ -4021,10 +4395,7 @@ func atualizar_ko(delta: float, delta_real: float) -> void:
 		if ko_t < 2.35 and not vencedor.get_meta("frase_vitoria", false):
 			vencedor.set_meta("frase_vitoria", true)
 			falar(vencedor, "vitoria", frase(vencedor.id, 1))
-			if ko_vencedor == 0:
-				excalibur_agendar_fala(0, 1.5, "vitoria", "Como esperado. A lenda continua — com você.")
-			else:
-				excalibur_agendar_fala(0, 1.5, "derrota", "Levante-se... um rei não termina assim. Eu espero.")
+			excalibur_fala_resultado(1.5)
 			tocar("vitoria", 0.55)
 
 func apos_ko() -> void:
@@ -4038,6 +4409,7 @@ func apos_ko() -> void:
 		novo.mana = 40
 		perdedor.queue_free()
 		lutadores[lado] = novo
+		sincronizar_excalibur(lado)
 		hp_atrasado[lado] = 1.0
 		combo = [0, 0]
 		atualizar_nome_retrato_hud(lado)
@@ -4066,10 +4438,7 @@ func fim_por_tempo() -> void:
 	lutadores[ko_vencedor].pose_t = 2.0
 	lutadores[1 - ko_vencedor].set_pose(15)
 	lutadores[1 - ko_vencedor].pose_t = 2.0
-	if ko_vencedor == 0:
-		excalibur_agendar_fala(0, 0.8, "vitoria", "Como esperado. A lenda continua — com você.")
-	else:
-		excalibur_agendar_fala(0, 0.8, "derrota", "Levante-se... um rei não termina assim. Eu espero.")
+	excalibur_fala_resultado(0.8)
 
 func fim_da_luta(vencedor_lado: int) -> void:
 	estado_luta = "fim"
@@ -4371,7 +4740,7 @@ func mostrar_painel_dev() -> void:
 	_dev_botao(camada, "🗑 Zerar save", Vector2(x1, 270), func() -> void:
 		save = {"moedas": 500, "desbloqueados": ["harry", "ron"], "historia": 0,
 			"musica": 0.7, "sfx": 0.9, "vozes": 0.9, "dificuldade": 1, "vitorias": 0, "nome_mp": "Bruxo",
-			"excalibur_desbloqueada": true, "excalibur_ativa": true}
+			"excalibur_desbloqueada": true, "excalibur_ativa": true, "dialogos": true}
 		salvar()
 		camada.queue_free()
 		mostrar_menu())
@@ -4419,14 +4788,13 @@ func mostrar_painel_dev() -> void:
 		_dev_botao(camada, "Capítulo %d" % (cap + 1), Vector2(x3, 182 + cap * 62), func() -> void:
 			camada.queue_free()
 			iniciar_capitulo(cap))
-	_dev_botao(camada, "🗡️ Excalibur: desbloquear/ativar", Vector2(x1, 530), func() -> void:
+	_dev_botao(camada, "👑 Desbloquear Rei Arthur + Excalibur", Vector2(x1, 530), func() -> void:
+		if not "arthur" in save.desbloqueados:
+			save.desbloqueados.append("arthur")
 		save.excalibur_desbloqueada = true
-		save.excalibur_ativa = not bool(save.get("excalibur_ativa", true))
 		salvar()
-		if bool(save.excalibur_ativa):
-			falar_id("excalibur", "despertar")
-		camada.queue_free()
-		mostrar_painel_dev(), bool(save.get("excalibur_ativa", true)))
+		falar_id("excalibur", "despertar")
+		tocar("moeda"))
 	var fechar := Button.new()
 	fechar.text = "✕ Fechar"
 	fechar.position = Vector2(545, 585)
